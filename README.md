@@ -51,6 +51,45 @@ aw time                  # active time per task, merged from heartbeats
 aw time --month 2026-08  # one month only (local time)
 ```
 
+## Backlog and kick-off
+
+Work you want to do *later* is queued, not started, so it never crowds the
+active board:
+
+```bash
+aw add --project ClinicBase --title "發票四捨五入"      # queue it
+aw add --dir ~/code/landtop --title "Upgrade Rails"    # bind it to a worktree
+aw add --title "..." --summary "..." --next "..."      # cues are optional
+
+aw backlog                # the queue, grouped by project
+aw remove AW-0031         # drop it — backlog items only
+```
+
+`aw add` picks the directory the work will happen in without requiring it to
+exist yet: `--dir` wins, then the project's usual home (the directory most of
+its tasks use, preferring one still on disk), then the current worktree. Queued
+items are hidden from `aw`, `aw watch`, and `aw current`; `aw list --all` shows
+them as `[backlog]`.
+
+When you are ready to actually do one, hand it to an agent:
+
+```bash
+aw kick AW-0031                  # claude, in the task's directory
+aw kick AW-0031 --worktree       # claude in its own worktree (claude only)
+aw kick AW-0031 --agent codex    # codex exec, detached
+aw kick AW-0031 --print          # show the command and prompt, launch nothing
+aw kick AW-0031 -- --model opus  # anything after `--` goes to the agent's CLI
+```
+
+The agent wakes up with a briefing that names the task ID, so it writes cues to
+`AW-0031` instead of starting a task of its own. The task flips to `working`
+and records how it was launched: claude runs with `--bg` and a fresh session ID
+(follow it with `claude attach <id>`), codex is detached into its own process
+group with output appended to `$AW_HOME/runs/<ID>-<timestamp>.log`. The kicked
+session is pinned to the same `AW_HOME` as the `aw kick` that launched it, so a
+session started against one store can never write into another. A done task
+refuses to be kicked, and a task whose directory has disappeared says so.
+
 ## Backup
 
 `aw backup` turns `$AW_HOME` into a git repository on first run and commits
@@ -82,7 +121,9 @@ aw watch            # terminal board, redrawn every 2s (--interval, --all)
 `aw serve` binds localhost only and serves a single self-contained page that
 polls every two seconds: tasks grouped by project, state-colored cards, the
 next action, branch and dirty state, relative update times, and a "show done"
-toggle. Cards flash briefly when their cue changes.
+toggle. Cards flash briefly when their cue changes. A toggle switches the same
+data into a kanban view — one column per state, backlog first — where you can
+queue a new item and kick one off without leaving the browser.
 
 `aw watch` renders the same grouping with ANSI colors — green working, yellow
 waiting, magenta review — and hides done tasks unless `--all` is supplied.

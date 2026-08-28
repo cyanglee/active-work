@@ -70,6 +70,19 @@ aw done AW-0001 --summary "..." --detail "補了 invoice specs 三個案例"
 aw update AW-0001 --ask "資料表要沿用 legacy 欄位還是開新表？沿用省時間，新表乾淨。"
 aw update AW-0001 --ask ""   # cleared after the user decides (aw done also clears)
 
+# Backlog — work the user wants LATER, not now. Never `aw start` for this.
+aw add --project ClinicBase --title "發票四捨五入"    # queue it (run in the project dir)
+aw add --dir ~/code/landtop --title "Upgrade Rails"  # or name the worktree
+aw backlog                                           # the queue, grouped by project
+aw remove AW-0031                                    # drop it — backlog items only
+
+# Hand a queued item to an agent; it flips to working and gets a prompt that
+# names the task ID, so that session updates AW-0031 instead of aw start.
+aw kick AW-0031                   # claude --bg in the task's directory
+aw kick AW-0031 --worktree        # claude in its own worktree (claude only)
+aw kick AW-0031 --agent codex     # codex exec, detached; log under $AW_HOME/runs/
+aw kick AW-0031 --print           # show the command and prompt, launch nothing
+
 # Finish
 aw done AW-0001 --summary "Verified and complete"
 
@@ -80,9 +93,11 @@ aw resume AW-0001          # prints e.g. `cd '<dir>' && claude --resume <session
 aw resume AW-0001 --exec   # launches it directly in the task's worktree
 ```
 
-States: `working` (default), `waiting` (blocked on something external),
-`review` (awaiting review), `done`. Change state only when the task actually
-changes state — routine progress is just `--summary`/`--next`.
+States: `backlog` (queued, not started — only `aw add` creates it), `working`
+(default), `waiting` (blocked on something external), `review` (awaiting
+review), `done`. Change state only when the task actually changes state —
+routine progress is just `--summary`/`--next`. Backlog items are hidden from
+`aw`, `aw watch`, and `aw current`.
 
 ## Writing good cues
 
@@ -123,6 +138,15 @@ compact; relay it, don't re-tabulate.
 - Only unrelated tasks are active → `aw start` a new one; multiple active
   tasks per worktree are allowed.
 
+**User says 「之後想做 X」「記到待辦」「先排著」** → this is future work, not
+work starting now: `aw add --project <P> --title "<X>"` (run in the project
+directory, or pass `--dir`). Never `aw start` — that would put a thing nobody
+is doing on the active board. Confirm with the ID it prints.
+
+**This conversation was started by `aw kick`** → the kick-off prompt names the
+task ID. Use `aw update <that ID>` from the first turn; do NOT `aw start` a new
+task, and do not open a second one for the same work.
+
 **During/after a work session** → before ending a meaningful work turn, run
 `aw update <id>` with a fresh one-line `--summary` and `--next`. This is the
 whole point of the tool: the board should always answer "where was I?".
@@ -149,7 +173,8 @@ Task files are plain JSON at `$AW_HOME/tasks/<ID>.json` (default
 `~/.agent-work/tasks/`) with fields: id, project, title, state, summary, next,
 ask (pending user decision, empty when none), details (accumulated
 work-log bullets for time reports), updated_at (UTC ISO-8601),
-directory, branch, dirty, agent + session_id (most recent writer), and
+directory, branch, dirty, agent + session_id (most recent writer),
 sessions (every conversation that wrote the task: agent, session_id,
-last_seen). Read them with `jq` when a script needs structured data; use the
+last_seen), and kickoff (present once `aw kick` launched an agent: agent, at,
+handle, log). Read them with `jq` when a script needs structured data; use the
 CLI for everything else.
