@@ -163,8 +163,16 @@ fn time_groups_tasks_by_project_with_subtotals() {
     let second = dirs.path().join("two");
     std::fs::create_dir_all(&first).unwrap();
     std::fs::create_dir_all(&second).unwrap();
-    aw_in(home.path(), &first, &["start", "--project", "Alpha", "--title", "A"]);
-    aw_in(home.path(), &second, &["start", "--project", "Beta", "--title", "B"]);
+    aw_in(
+        home.path(),
+        &first,
+        &["start", "--project", "Alpha", "--title", "A"],
+    );
+    aw_in(
+        home.path(),
+        &second,
+        &["start", "--project", "Beta", "--title", "B"],
+    );
     let heartbeats = home.path().join("heartbeats");
     std::fs::write(heartbeats.join("AW-0001.log"), "1000\n1100\n1200\n").unwrap();
     std::fs::write(heartbeats.join("AW-0002.log"), "1000\n1060\n").unwrap();
@@ -186,8 +194,21 @@ fn time_groups_tasks_by_project_with_subtotals() {
 #[test]
 fn details_accumulate_and_show_as_bullets_in_time_report() {
     let home = tempdir().unwrap();
-    aw(home.path(), &["start", "CB-1", "--title", "Rounding", "--detail", "Found the bug"]);
-    let updated = aw(home.path(), &["update", "CB-1", "--detail", "Moved rounding to the total"]);
+    aw(
+        home.path(),
+        &[
+            "start",
+            "CB-1",
+            "--title",
+            "Rounding",
+            "--detail",
+            "Found the bug",
+        ],
+    );
+    let updated = aw(
+        home.path(),
+        &["update", "CB-1", "--detail", "Moved rounding to the total"],
+    );
     assert!(updated.status.success(), "{}", stderr(&updated));
     std::fs::write(home.path().join("heartbeats/CB-1.log"), "1000\n1100\n").unwrap();
 
@@ -197,6 +218,179 @@ fn details_accumulate_and_show_as_bullets_in_time_report() {
     assert!(text.contains("• Found the bug"), "{text}");
     assert!(text.contains("• Moved rounding to the total"), "{text}");
     assert!(text.find("Found the bug").unwrap() < text.find("Moved rounding").unwrap());
+}
+
+fn task_json(home: &Path, id: &str) -> serde_json::Value {
+    let path = home.join("tasks").join(format!("{id}.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn add_queues_a_backlog_item_hidden_from_the_active_board() {
+    let home = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+
+    let added = aw_in(
+        home.path(),
+        workspace.path(),
+        &["add", "--project", "ClinicBase", "--title", "發票四捨五入"],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert_eq!(stdout(&added), "Added AW-0001 to backlog\n");
+
+    // A queued item is a wish, not work: it stays off the active board.
+    let board = aw(home.path(), &[]);
+    assert_eq!(stdout(&board), "ACTIVE WORK\n\nNo active work.\n");
+
+    let backlog = aw(home.path(), &["backlog"]);
+    assert!(backlog.status.success(), "{}", stderr(&backlog));
+    let queued = stdout(&backlog);
+    assert!(queued.contains("ClinicBase (1)"), "{queued}");
+    assert!(queued.contains("○ AW-0001"), "{queued}");
+    assert!(queued.contains("發票四捨五入"), "{queued}");
+
+    let all = aw(home.path(), &["list", "--all"]);
+    assert!(stdout(&all).contains("[backlog]"), "{}", stdout(&all));
+
+    let current = aw_in(home.path(), workspace.path(), &["current", "--id-only"]);
+    assert!(!current.status.success());
+    assert!(
+        stderr(&current).contains("no active task"),
+        "{}",
+        stderr(&current)
+    );
+}
+
+#[test]
+fn add_resolves_the_directory_from_the_project_home() {
+    let home = tempdir().unwrap();
+    let workspaces = tempdir().unwrap();
+    let alpha = workspaces.path().join("alpha");
+    let elsewhere = workspaces.path().join("elsewhere");
+    std::fs::create_dir_all(&alpha).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+
+    let started = aw_in(
+        home.path(),
+        &alpha,
+        &["start", "--project", "Alpha", "--title", "First task"],
+    );
+    assert!(started.status.success(), "{}", stderr(&started));
+
+    let added = aw_in(
+        home.path(),
+        &elsewhere,
+        &["add", "--project", "alpha", "--title", "Later task"],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+
+    let queued = task_json(home.path(), "AW-0002");
+    assert_eq!(
+        queued["directory"],
+        task_json(home.path(), "AW-0001")["directory"]
+    );
+    assert_eq!(queued["project"], "Alpha");
+}
+
+#[test]
+fn kick_print_shows_the_launch_command_and_leaves_the_task_alone() {
+    let home = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let added = aw(
+        home.path(),
+        &[
+            "add",
+            "--title",
+            "試試看",
+            "--project",
+            "demo",
+            "--dir",
+            workspace.path().to_str().unwrap(),
+        ],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+
+    let printed = aw(home.path(), &["kick", "AW-0001", "--print"]);
+    assert!(printed.status.success(), "{}", stderr(&printed));
+    let text = stdout(&printed);
+    assert!(text.contains("claude --bg --settings"), "{text}");
+    // The kicked session must land in the same store as the kick itself.
+    assert!(text.contains("AW_HOME"), "{text}");
+    assert!(text.contains(home.path().to_str().unwrap()), "{text}");
+    assert!(!text.contains("--session-id"), "{text}");
+    assert!(text.contains("AW-0001"), "{text}");
+    assert!(text.contains("試試看"), "{text}");
+    assert_eq!(task_json(home.path(), "AW-0001")["state"], "backlog");
+
+    let codex = aw(
+        home.path(),
+        &["kick", "AW-0001", "--agent", "codex", "--print"],
+    );
+    assert!(codex.status.success(), "{}", stderr(&codex));
+    assert!(stdout(&codex).contains("codex exec"), "{}", stdout(&codex));
+
+    let worktree = aw(
+        home.path(),
+        &[
+            "kick",
+            "AW-0001",
+            "--agent",
+            "codex",
+            "--worktree",
+            "--print",
+        ],
+    );
+    assert!(!worktree.status.success());
+    assert!(
+        stderr(&worktree).contains("codex has no worktree flag"),
+        "{}",
+        stderr(&worktree)
+    );
+
+    aw(home.path(), &["start", "CB-1", "--title", "Finished work"]);
+    aw(home.path(), &["done", "CB-1"]);
+    let finished = aw(home.path(), &["kick", "CB-1", "--print"]);
+    assert!(!finished.status.success());
+    assert!(
+        stderr(&finished).contains("is done"),
+        "{}",
+        stderr(&finished)
+    );
+}
+
+#[test]
+fn remove_only_deletes_backlog_items() {
+    let home = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let added = aw_in(home.path(), workspace.path(), &["add", "--title", "Queued"]);
+    assert!(added.status.success(), "{}", stderr(&added));
+
+    let removed = aw(home.path(), &["remove", "AW-0001"]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert_eq!(stdout(&removed), "Removed AW-0001\n");
+    assert!(!home.path().join("tasks/AW-0001.json").exists());
+
+    let started = aw(home.path(), &["start", "CB-1", "--title", "Real work"]);
+    assert!(started.status.success(), "{}", stderr(&started));
+    let path = home.path().join("tasks/CB-1.json");
+    let before = std::fs::read(&path).unwrap();
+
+    let refused = aw(home.path(), &["remove", "CB-1"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("only backlog items can be removed"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    let invalid = aw(home.path(), &["remove", "../outside"]);
+    assert!(!invalid.status.success());
+    assert!(
+        stderr(&invalid).contains("invalid task ID"),
+        "{}",
+        stderr(&invalid)
+    );
 }
 
 #[test]
