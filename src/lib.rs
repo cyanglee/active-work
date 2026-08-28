@@ -40,6 +40,10 @@ pub enum Command {
         /// A decision the user must make before work continues.
         #[arg(long, allow_hyphen_values = true)]
         ask: Option<String>,
+        /// Append one bullet describing work actually done (repeatable);
+        /// shown under the task in `aw time` reports.
+        #[arg(long, allow_hyphen_values = true)]
+        detail: Vec<String>,
         /// Recording agent (claude, codex, ...). Auto-detected from the
         /// environment when omitted.
         #[arg(long)]
@@ -62,6 +66,10 @@ pub enum Command {
         /// string to clear it once resolved.
         #[arg(long, allow_hyphen_values = true)]
         ask: Option<String>,
+        /// Append one bullet describing work actually done (repeatable);
+        /// shown under the task in `aw time` reports.
+        #[arg(long, allow_hyphen_values = true)]
+        detail: Vec<String>,
         /// Recording agent (claude, codex, ...). Auto-detected from the
         /// environment when omitted.
         #[arg(long)]
@@ -104,11 +112,19 @@ pub enum Command {
         #[arg(long, default_value_t = 300)]
         gap: i64,
     },
+    /// Snapshot the whole store into a git repository inside AW_HOME
+    /// (initialised on first run) and push when a remote named origin
+    /// exists. Designed to be run unattended, e.g. hourly from launchd.
+    Backup,
     /// Mark a task as done.
     Done {
         id: String,
         #[arg(long, allow_hyphen_values = true)]
         summary: Option<String>,
+        /// Append one bullet describing work actually done (repeatable);
+        /// shown under the task in `aw time` reports.
+        #[arg(long, allow_hyphen_values = true)]
+        detail: Vec<String>,
     },
     /// List tasks. Done tasks are hidden unless --all is supplied.
     List {
@@ -189,6 +205,10 @@ pub struct Task {
     /// Set with `--ask`, cleared with `--ask ""` or `aw done`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ask: String,
+    /// Accumulated bullet points describing what was actually done, for
+    /// time reports. Appended with `--detail`; never overwritten.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
     /// Every conversation that has written this task. `agent`/`session_id`
     /// above always mirror the most recent writer; this list keeps the rest
     /// from being overwritten.
@@ -296,6 +316,13 @@ pub fn active_seconds(pings: &[i64], gap: i64) -> i64 {
         .sum()
 }
 
+fn render_details(details: &[String]) -> String {
+    details
+        .iter()
+        .map(|line| format!("\n            • {line}"))
+        .collect()
+}
+
 pub fn human_duration(seconds: i64) -> String {
     let minutes = seconds / 60;
     if minutes < 1 {
@@ -345,6 +372,65 @@ fn ping_session_id() -> Option<String> {
         }
     }
     AgentSession::detect(None, None).session_id
+}
+
+/// Commit every change under the store root into a git repository that
+/// lives alongside the data, then push if `origin` is configured.
+pub fn backup_store(store: &Store) -> Result<String> {
+    let root = store.root();
+    fs::create_dir_all(root).with_context(|| format!("could not create {}", root.display()))?;
+    if !root.join(".git").exists() {
+        run_git(root, &["init", "-q"])?;
+        // The negations matter: a global core.excludesFile commonly ignores
+        // *.log, which would silently drop every heartbeat from the backup.
+        fs::write(
+            root.join(".gitignore"),
+            ".lock\n.stop-reminder-stamp\nbackup.log\n!tasks/*.json\n!heartbeats/*.log\n",
+        )?;
+    }
+    run_git(root, &["add", "-A"])?;
+    if run_git(root, &["status", "--porcelain"])?.trim().is_empty() {
+        return Ok("Backup: nothing changed.".to_owned());
+    }
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let identity_missing = run_git(root, &["config", "user.name"])
+        .map(|name| name.trim().is_empty())
+        .unwrap_or(true);
+    let mut commit: Vec<&str> = Vec::new();
+    if identity_missing {
+        commit.extend(["-c", "user.name=aw backup", "-c", "user.email=aw-backup@localhost"]);
+    }
+    let message = format!("backup {stamp}");
+    commit.extend(["commit", "-q", "-m", &message]);
+    run_git(root, &commit)?;
+
+    let has_origin = run_git(root, &["remote", "get-url", "origin"]).is_ok();
+    if has_origin {
+        run_git(root, &["push", "-q"]).context("backup committed but push to origin failed")?;
+        Ok(format!("Backup: committed and pushed ({stamp})."))
+    } else {
+        Ok(format!(
+            "Backup: committed ({stamp}). Add a remote to push off-machine: \
+             git -C '{}' remote add origin <private repo url>",
+            root.display()
+        ))
+    }
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = ProcessCommand::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .context("could not run git")?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The argv that resumes a conversation for a known agent.
@@ -427,6 +513,10 @@ impl Store {
 
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     fn tasks_dir(&self) -> PathBuf {
@@ -689,6 +779,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
             summary,
             next,
             ask,
+            detail,
             agent,
             session_id,
         } => {
@@ -705,6 +796,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                     summary: summary.unwrap_or_default(),
                     next: next.unwrap_or_default(),
                     ask: ask.unwrap_or_default(),
+                    details: detail,
                     updated_at: Utc::now(),
                     directory: context.directory,
                     branch: context.branch,
@@ -725,11 +817,17 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
             summary,
             next,
             ask,
+            detail,
             agent,
             session_id,
         } => {
-            if state.is_none() && summary.is_none() && next.is_none() && ask.is_none() {
-                bail!("provide at least one of --state, --summary, --next, or --ask");
+            if state.is_none()
+                && summary.is_none()
+                && next.is_none()
+                && ask.is_none()
+                && detail.is_empty()
+            {
+                bail!("provide at least one of --state, --summary, --next, --ask, or --detail");
             }
 
             store.edit(&id, |task| {
@@ -745,6 +843,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 if let Some(ask) = ask {
                     task.ask = ask;
                 }
+                task.details.extend(detail);
                 task.record_session(AgentSession::detect(agent, session_id));
                 task.refresh_context(WorkContext::detect(current_dir));
                 Ok(())
@@ -752,6 +851,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
             let _ = store.record_ping(&id, Utc::now().timestamp());
             Ok(format!("Updated {id}"))
         }
+        Command::Backup => backup_store(store),
         Command::Ping => {
             let Some(session_id) = ping_session_id() else {
                 return Ok(String::new());
@@ -797,13 +897,14 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 let task = store.load(&id)?;
                 let seconds = task_seconds(&task)?;
                 return Ok(format!(
-                    "ACTIVE TIME · gap {}m{scope}\n\n{:>8}  {}  [{}] {} · {}",
+                    "ACTIVE TIME · gap {}m{scope}\n\n{:>8}  {}  [{}] {} · {}{}",
                     gap / 60,
                     human_duration(seconds),
                     task.id,
                     task.state,
                     task.project,
-                    task.title
+                    task.title,
+                    render_details(&task.details)
                 ));
             }
 
@@ -823,11 +924,12 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 }
                 total += seconds;
                 let row = format!(
-                    "{:>8}  {}  [{}] {}",
+                    "{:>8}  {}  [{}] {}{}",
                     human_duration(seconds),
                     task.id,
                     task.state,
-                    task.title
+                    task.title,
+                    render_details(&task.details)
                 );
                 match groups
                     .iter_mut()
@@ -926,12 +1028,13 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 argv.join(" ")
             ))
         }
-        Command::Done { id, summary } => {
+        Command::Done { id, summary, detail } => {
             store.edit(&id, |task| {
                 task.state = State::Done;
                 if let Some(summary) = summary {
                     task.summary = summary;
                 }
+                task.details.extend(detail);
                 task.next.clear();
                 task.ask.clear();
                 task.refresh_context(WorkContext::detect(current_dir));
@@ -1036,6 +1139,7 @@ mod tests {
             summary: "Found the rounding point".to_owned(),
             next: "Run invoice specs".to_owned(),
             ask: String::new(),
+            details: Vec::new(),
             updated_at: Utc::now(),
             directory: PathBuf::from("/tmp/clinicbase"),
             branch: Some("cb-142".to_owned()),
@@ -1088,6 +1192,7 @@ mod tests {
             summary: String::new(),
             next: String::new(),
             ask: String::new(),
+            details: Vec::new(),
             updated_at: Utc::now(),
             directory: PathBuf::from("/tmp/demo"),
             branch: None,
@@ -1137,6 +1242,27 @@ mod tests {
     }
 
     #[test]
+    fn backup_initialises_a_repo_and_commits_only_when_something_changed() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        store.record_ping("AW-0001", 1000).unwrap();
+
+        let first = backup_store(&store).unwrap();
+        assert!(first.starts_with("Backup: committed"), "{first}");
+        assert!(directory.path().join(".git").exists());
+        assert!(directory.path().join(".gitignore").exists());
+
+        let second = backup_store(&store).unwrap();
+        assert_eq!(second, "Backup: nothing changed.");
+
+        store.record_ping("AW-0001", 2000).unwrap();
+        let third = backup_store(&store).unwrap();
+        assert!(third.starts_with("Backup: committed"), "{third}");
+        let log = run_git(directory.path(), &["log", "--oneline"]).unwrap();
+        assert_eq!(log.lines().count(), 2);
+    }
+
+    #[test]
     fn record_session_keeps_every_conversation_without_duplicates() {
         let mut task = Task {
             id: "AW-0001".to_owned(),
@@ -1146,6 +1272,7 @@ mod tests {
             summary: String::new(),
             next: String::new(),
             ask: String::new(),
+            details: Vec::new(),
             updated_at: Utc::now(),
             directory: PathBuf::from("/tmp/demo"),
             branch: None,
@@ -1209,6 +1336,7 @@ mod tests {
             summary: "Found the rounding point".to_owned(),
             next: "Run invoice specs".to_owned(),
             ask: "Decide: A or B?".to_owned(),
+            details: Vec::new(),
             updated_at: Utc::now(),
             directory: PathBuf::from("/tmp/clinicbase"),
             branch: None,

@@ -56,6 +56,12 @@ aw start CB-142 --title "..."   # manual ID; fails if it already exists
 aw update AW-0001 --summary "Found rounding point" --next "Run invoice specs"
 aw update AW-0001 --state review --next "Review the diff"
 
+# Work log for time reports — append one bullet per concrete outcome
+# (a bug fixed, a feature finished, a thing verified). Never overwritten;
+# `aw time` lists them under the task. Repeatable in one call.
+aw update AW-0001 --detail "把四捨五入移到總計之後，發票金額不再差一元"
+aw done AW-0001 --summary "..." --detail "補了 invoice specs 三個案例"
+
 # Pending decision — the trigger is EXPLICIT. You MUST set --ask before
 # ending a turn whose closing is one of: (a) an options question to the user
 # (e.g. AskUserQuestion), (b) alternatives laid out for the user to pick,
@@ -141,7 +147,8 @@ default listing.
 
 Task files are plain JSON at `$AW_HOME/tasks/<ID>.json` (default
 `~/.agent-work/tasks/`) with fields: id, project, title, state, summary, next,
-ask (pending user decision, empty when none), updated_at (UTC ISO-8601),
+ask (pending user decision, empty when none), details (accumulated
+work-log bullets for time reports), updated_at (UTC ISO-8601),
 directory, branch, dirty, agent + session_id (most recent writer), and
 sessions (every conversation that wrote the task: agent, session_id,
 last_seen). Read them with `jq` when a script needs structured data; use the

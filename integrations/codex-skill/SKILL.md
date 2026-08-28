@@ -54,6 +54,11 @@ aw update AW-0001 \
   --next "Move rounding to the final total and rerun the focused spec"
 ```
 
+Each time a concrete outcome lands (a bug fixed, a feature finished, a
+thing verified), also append one `--detail "<what was done>"` bullet — it
+accumulates (never overwritten) and feeds the monthly `aw time` report.
+One sentence per bullet, outcome not process, same mandatory style.
+
 Use these states deliberately:
 
 - `working`: more agent work remains.

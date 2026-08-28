@@ -118,6 +118,7 @@ mod tests {
             summary: "Found the rounding point".to_owned(),
             next: "Run invoice specs".to_owned(),
             ask: String::new(),
+            details: Vec::new(),
             updated_at: Utc::now(),
             directory: PathBuf::from("/tmp/clinicbase"),
             branch: Some("cb-142".to_owned()),

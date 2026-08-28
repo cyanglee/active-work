@@ -184,6 +184,22 @@ fn time_groups_tasks_by_project_with_subtotals() {
 }
 
 #[test]
+fn details_accumulate_and_show_as_bullets_in_time_report() {
+    let home = tempdir().unwrap();
+    aw(home.path(), &["start", "CB-1", "--title", "Rounding", "--detail", "Found the bug"]);
+    let updated = aw(home.path(), &["update", "CB-1", "--detail", "Moved rounding to the total"]);
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    std::fs::write(home.path().join("heartbeats/CB-1.log"), "1000\n1100\n").unwrap();
+
+    let output = aw(home.path(), &["time", "CB-1"]);
+    let text = stdout(&output);
+
+    assert!(text.contains("• Found the bug"), "{text}");
+    assert!(text.contains("• Moved rounding to the total"), "{text}");
+    assert!(text.find("Found the bug").unwrap() < text.find("Moved rounding").unwrap());
+}
+
+#[test]
 fn concurrent_agents_receive_unique_ids() {
     let home = tempdir().unwrap();
     let worktrees = tempdir().unwrap();
