@@ -327,7 +327,13 @@ fn kick_print_shows_the_launch_command_and_leaves_the_task_alone() {
         &["kick", "AW-0001", "--agent", "codex", "--print"],
     );
     assert!(codex.status.success(), "{}", stderr(&codex));
-    assert!(stdout(&codex).contains("codex exec"), "{}", stdout(&codex));
+    let codex_text = stdout(&codex);
+    assert!(codex_text.contains("codex exec"), "{codex_text}");
+    // The sandbox only allows writes under -C, so the store must be opened too.
+    assert!(
+        codex_text.contains(&format!("--add-dir {}", home.path().display())),
+        "{codex_text}"
+    );
 
     let worktree = aw(
         home.path(),

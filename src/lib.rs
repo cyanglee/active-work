@@ -1055,8 +1055,10 @@ pub struct KickResult {
 impl KickResult {
     /// How to follow the conversation that was just started.
     pub fn follow(&self) -> Option<String> {
-        match (self.agent, &self.handle) {
-            (KickAgent::Claude, Some(handle)) => Some(format!("claude attach {handle}")),
+        match (self.agent, &self.handle, &self.session_id) {
+            (KickAgent::Claude, Some(handle), _) => Some(format!("claude attach {handle}")),
+            // A codex pid is gone once the run ends; the thread id outlives it.
+            (KickAgent::Codex, _, Some(thread_id)) => Some(format!("codex resume {thread_id}")),
             _ => None,
         }
     }
@@ -1074,13 +1076,21 @@ impl KickResult {
             }
             (KickAgent::Codex, Some(pid)) => {
                 line.push_str(&format!(" (pid {pid})"));
-                if let Some(log) = &self.log {
-                    line.push_str(&format!(" — log: {}", log.display()));
+                match (&self.session_id, &self.log) {
+                    (Some(thread_id), Some(log)) => line.push_str(&format!(
+                        " — follow with: codex resume {thread_id} (log: {})",
+                        log.display()
+                    )),
+                    (Some(thread_id), None) => {
+                        line.push_str(&format!(" — follow with: codex resume {thread_id}"));
+                    }
+                    (None, Some(log)) => line.push_str(&format!(" — log: {}", log.display())),
+                    (None, None) => {}
                 }
             }
             _ => {}
         }
-        if self.agent == KickAgent::Claude && self.session_id.is_none() {
+        if self.session_id.is_none() {
             line.push_str(
                 "\nsession id not resolved yet; `aw resume` will work once the \
                  session has written the task",
@@ -1288,6 +1298,39 @@ fn claude_session_id(handle: &str) -> Option<String> {
     None
 }
 
+/// Wait for codex to announce its thread id in the run log. It arrives on the
+/// first line of `--json` output, but only once the agent has actually started;
+/// missing it is survivable, the run just cannot be resumed by ID.
+fn codex_thread_id(log_path: &Path) -> Option<String> {
+    for attempt in 0..10 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(500));
+        }
+        if let Ok(log_text) = fs::read_to_string(log_path)
+            && let Some(thread_id) = find_codex_thread_id(&log_text)
+        {
+            return Some(thread_id);
+        }
+    }
+    None
+}
+
+/// The thread id in a `codex exec --json` log. Lines that are not JSON (codex
+/// prints a plain "Reading additional input from stdin..." banner) are skipped.
+pub fn find_codex_thread_id(log_text: &str) -> Option<String> {
+    log_text.lines().find_map(|line| {
+        let event: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        if event.get("type").and_then(serde_json::Value::as_str) != Some("thread.started") {
+            return None;
+        }
+        event
+            .get("thread_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|thread_id| !thread_id.is_empty())
+            .map(str::to_owned)
+    })
+}
+
 fn find_session_id(json: &str, handle: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let sessions = value
@@ -1315,6 +1358,11 @@ fn kick_codex(
         "-s".to_owned(),
         "workspace-write".to_owned(),
         "--skip-git-repo-check".to_owned(),
+        // `workspace-write` only permits writes under `-C`, and the store is
+        // somewhere else entirely — without this the kicked agent cannot even
+        // take the store lock, so its `aw update`/`aw done` all fail.
+        "--add-dir".to_owned(),
+        absolute_store_root(store).display().to_string(),
     ];
     argv.extend(options.extra.iter().cloned());
     argv.push(prompt.clone());
@@ -1390,13 +1438,23 @@ fn kick_codex(
         handle: handle.clone(),
         log: Some(log_path.clone()),
     };
-    // Codex records its own session id when the launched agent runs `aw update`.
-    let task = start_kicked_task(store, &task.id, kickoff, AgentSession::default())?;
+    // The pid dies with the run; the thread id is what `codex resume` takes, and
+    // codex only ever announces it on the first line of its own output.
+    let session_id = codex_thread_id(&log_path);
+    let task = start_kicked_task(
+        store,
+        &task.id,
+        kickoff,
+        AgentSession {
+            agent: Some(KickAgent::Codex.to_string()),
+            session_id: session_id.clone(),
+        },
+    )?;
     Ok(KickResult {
         task,
         agent: KickAgent::Codex,
         handle,
-        session_id: None,
+        session_id,
         log: Some(log_path),
         command: None,
         prompt,
@@ -2421,6 +2479,67 @@ mod tests {
         let command = codex.command.unwrap();
         assert!(command.contains("codex exec --json -C"), "{command}");
         assert!(command.contains("-s workspace-write"), "{command}");
+        // workspace-write sandboxes writes to -C, so the store has to be opened
+        // explicitly or the agent cannot run `aw update` at all.
+        assert!(
+            command.contains(&format!("--add-dir {}", directory.path().display())),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn codex_thread_id_is_read_from_the_run_log() {
+        // Captured from a real `codex exec --json` run, banner line included.
+        let log = "Reading additional input from stdin...\n\
+             {\"type\":\"thread.started\",\"thread_id\":\"01a04b4c-2cf1-75f1-82cd-8081c2ee3615\"}\n\
+             {\"type\":\"turn.started\"}\n\
+             {\"type\":\"turn.completed\"}\n";
+
+        assert_eq!(
+            find_codex_thread_id(log).unwrap(),
+            "01a04b4c-2cf1-75f1-82cd-8081c2ee3615"
+        );
+        assert_eq!(find_codex_thread_id("{\"type\":\"turn.started\"}\n"), None);
+        assert_eq!(find_codex_thread_id("not json at all\n"), None);
+        assert_eq!(find_codex_thread_id(""), None);
+    }
+
+    #[test]
+    fn a_codex_kick_is_followed_by_its_thread_id() {
+        let mut result = KickResult {
+            task: queued("AW-0031", "ClinicBase", Path::new("/tmp/clinicbase")),
+            agent: KickAgent::Codex,
+            handle: Some("12345".to_owned()),
+            session_id: Some("01a04b4c-2cf1-75f1-82cd-8081c2ee3615".to_owned()),
+            log: Some(PathBuf::from("/tmp/aw/runs/AW-0031.log")),
+            command: None,
+            prompt: String::new(),
+        };
+
+        assert_eq!(
+            result.follow().unwrap(),
+            "codex resume 01a04b4c-2cf1-75f1-82cd-8081c2ee3615"
+        );
+        let described = result.describe();
+        assert!(described.contains("with codex (pid 12345)"), "{described}");
+        assert!(
+            described.contains(
+                "follow with: codex resume 01a04b4c-2cf1-75f1-82cd-8081c2ee3615 \
+                 (log: /tmp/aw/runs/AW-0031.log)"
+            ),
+            "{described}"
+        );
+        assert!(!described.contains("not resolved yet"), "{described}");
+
+        // Without the id the run is still usable, just not resumable by ID.
+        result.session_id = None;
+        assert_eq!(result.follow(), None);
+        let described = result.describe();
+        assert!(described.contains("— log: /tmp/aw/runs/"), "{described}");
+        assert!(
+            described.contains("session id not resolved yet"),
+            "{described}"
+        );
     }
 
     #[test]
