@@ -139,6 +139,11 @@
   .seg button + button { border-left:1px solid var(--border); }
   .seg button.on { background:var(--text); color:var(--bg); font-weight:600; }
   .seg + .toggle { margin-left:0; }
+  /* quiet link over to the diary at /diary */
+  .diary { font-family:var(--mono); font-size:13px; color:var(--muted); text-decoration:none;
+           align-self:center; }
+  .diary:hover { color:var(--accent); }
+  .diary + .toggle { margin-left:0; }
   .toggle[hidden] { display:none; }
 
   /* ---- kanban: five columns, only this container scrolls sideways ---- */
@@ -241,6 +246,7 @@
     <button type="button" data-view="list">清單</button>
     <button type="button" data-view="kanban">看板</button>
   </div>
+  <a class="diary" href="/diary">日誌</a>
   <label class="toggle" id="doneToggle"><input type="checkbox" id="showDone"> show done</label>
 </header>
 <div class="rule"></div>

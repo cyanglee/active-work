@@ -272,9 +272,9 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ask: String,
     /// Accumulated bullet points describing what was actually done, for
-    /// time reports. Appended with `--detail`; never overwritten.
+    /// time reports and the diary. Appended with `--detail`; never overwritten.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub details: Vec<String>,
+    pub details: Vec<Detail>,
     /// Every conversation that has written this task. `agent`/`session_id`
     /// above always mirror the most recent writer; this list keeps the rest
     /// from being overwritten.
@@ -304,6 +304,40 @@ pub struct Kickoff {
     /// Where detached stdout/stderr went (codex only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<PathBuf>,
+}
+
+/// One work-log bullet. Task files written before the diary existed carry bare
+/// strings with no timestamp; new writes record when the outcome landed so the
+/// diary can date it. Untagged so both shapes live in the same array and each
+/// one is written back exactly as it was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Detail {
+    Timed { at: DateTime<Utc>, text: String },
+    Plain(String),
+}
+
+impl Detail {
+    /// A bullet stamped with the moment it was recorded.
+    pub fn now(text: String) -> Self {
+        Self::Timed {
+            at: Utc::now(),
+            text,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Timed { text, .. } | Self::Plain(text) => text,
+        }
+    }
+
+    pub fn at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Timed { at, .. } => Some(*at),
+            Self::Plain(_) => None,
+        }
+    }
 }
 
 /// The directory a project usually lives in, so a backlog item added from
@@ -417,10 +451,10 @@ pub fn active_seconds(pings: &[i64], gap: i64) -> i64 {
         .sum()
 }
 
-fn render_details(details: &[String]) -> String {
+fn render_details(details: &[Detail]) -> String {
     details
         .iter()
-        .map(|line| format!("\n            • {line}"))
+        .map(|detail| format!("\n            • {}", detail.text()))
         .collect()
 }
 
@@ -436,7 +470,6 @@ pub fn human_duration(seconds: i64) -> String {
 }
 
 fn month_range_local(month: &str) -> Result<(i64, i64)> {
-    use chrono::TimeZone;
     let (year, mon) = month
         .split_once('-')
         .context("month must look like 2026-08")?;
@@ -449,14 +482,188 @@ fn month_range_local(month: &str) -> Result<(i64, i64)> {
         chrono::NaiveDate::from_ymd_opt(year, mon + 1, 1)
     }
     .context("invalid month")?;
-    let to_epoch = |date: chrono::NaiveDate| {
-        chrono::Local
-            .from_local_datetime(&date.and_hms_opt(0, 0, 0).expect("midnight is valid"))
-            .earliest()
-            .map(|moment| moment.timestamp())
-            .context("could not resolve local midnight")
-    };
-    Ok((to_epoch(start)?, to_epoch(end)?))
+    Ok((local_midnight(start)?, local_midnight(end)?))
+}
+
+/// Local midnight of a date as an epoch second — the boundary every month and
+/// day window in this file is cut on, so months and diary days agree.
+fn local_midnight(date: chrono::NaiveDate) -> Result<i64> {
+    use chrono::TimeZone;
+    chrono::Local
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).expect("midnight is valid"))
+        .earliest()
+        .map(|moment| moment.timestamp())
+        .context("could not resolve local midnight")
+}
+
+/// The local calendar day a moment belongs to, as the diary spells dates.
+fn local_date(moment: DateTime<Utc>) -> String {
+    moment
+        .with_timezone(&chrono::Local)
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// The idle gap the diary merges heartbeats with. Same 5 minutes `aw time`
+/// defaults to, so a day in the diary and a month in `aw time` never disagree
+/// about how long something took.
+const DIARY_GAP_SECONDS: i64 = 300;
+
+/// How many outcomes a day's headline is allowed to name before it stops being
+/// a headline and turns into the list underneath it.
+const HEADLINE_CLAUSES: usize = 3;
+
+/// One local day of the diary. Days with nothing recorded are simply absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalDay {
+    /// Local calendar day, YYYY-MM-DD.
+    pub date: String,
+    pub seconds: i64,
+    pub headline: String,
+    pub tasks: Vec<JournalTask>,
+}
+
+/// What one task got out of one day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalTask {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub agent: Option<String>,
+    pub done_today: bool,
+    pub seconds: i64,
+    pub items: Vec<JournalItem>,
+}
+
+/// One work-log bullet, as the diary shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalItem {
+    pub at: Option<DateTime<Utc>>,
+    pub text: String,
+}
+
+/// A task with everything the day loop needs already read off disk: heartbeats
+/// once per task instead of once per (task, day), and each bullet filed under
+/// the local day it belongs to.
+struct DayCandidate<'a> {
+    task: &'a Task,
+    pings: Vec<i64>,
+    items: Vec<(String, JournalItem)>,
+}
+
+/// The diary for one month: every local day that has work recorded against it,
+/// oldest first. A task lands on a day when it was pinged that day or has a
+/// bullet stamped that day.
+pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
+    let (start, end) = month_range_local(month)?;
+    let tasks = store.list()?;
+    let candidates: Vec<DayCandidate> = tasks
+        .iter()
+        .map(|task| {
+            Ok(DayCandidate {
+                task,
+                pings: store.pings(&task.id)?,
+                items: day_items(task),
+            })
+        })
+        .collect::<Result<_>>()?;
+
+    let mut date = chrono::DateTime::from_timestamp(start, 0)
+        .context("could not resolve the start of the month")?
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let mut day_start = local_midnight(date)?;
+    let mut days = Vec::new();
+    while day_start < end {
+        let next = date.succ_opt().context("month ran off the calendar")?;
+        let day_end = local_midnight(next)?;
+        let key = date.format("%Y-%m-%d").to_string();
+
+        let mut day_tasks: Vec<JournalTask> = Vec::new();
+        for candidate in &candidates {
+            let pings: Vec<i64> = candidate
+                .pings
+                .iter()
+                .copied()
+                .filter(|ping| *ping >= day_start && *ping < day_end)
+                .collect();
+            let items: Vec<JournalItem> = candidate
+                .items
+                .iter()
+                .filter(|(day, _)| *day == key)
+                .map(|(_, item)| item.clone())
+                .collect();
+            if pings.is_empty() && items.is_empty() {
+                continue;
+            }
+            day_tasks.push(JournalTask {
+                id: candidate.task.id.clone(),
+                title: candidate.task.title.clone(),
+                project: candidate.task.project.clone(),
+                agent: candidate.task.agent.clone(),
+                done_today: candidate.task.state == State::Done
+                    && local_date(candidate.task.updated_at) == key,
+                seconds: active_seconds(&pings, DIARY_GAP_SECONDS),
+                items,
+            });
+        }
+
+        if !day_tasks.is_empty() {
+            // Biggest effort first. The sort is stable, so tasks that tie on
+            // time keep the store's newest-first order and the day is
+            // reproducible rather than accidental.
+            day_tasks.sort_by(|left, right| right.seconds.cmp(&left.seconds));
+            days.push(JournalDay {
+                date: key,
+                seconds: day_tasks.iter().map(|task| task.seconds).sum(),
+                headline: day_headline(&day_tasks),
+                tasks: day_tasks,
+            });
+        }
+
+        date = next;
+        day_start = day_end;
+    }
+    Ok(days)
+}
+
+/// File a task's bullets under local days. A timed bullet knows its own day; an
+/// old untimed one only exists as "by the time the task was last touched", so
+/// it surfaces on the task's update day rather than vanishing from the diary.
+fn day_items(task: &Task) -> Vec<(String, JournalItem)> {
+    task.details
+        .iter()
+        .map(|detail| {
+            let at = detail.at();
+            let day = local_date(at.unwrap_or(task.updated_at));
+            (
+                day,
+                JournalItem {
+                    at,
+                    text: detail.text().to_owned(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// The day's one-line story, assembled from what was actually logged — no LLM,
+/// no invention. The first outcome of each of the day's biggest tasks, at most
+/// three of them, joined with 「；」 and closed with a single 「。」 so the
+/// clauses read as one sentence however they were punctuated.
+fn day_headline(tasks: &[JournalTask]) -> String {
+    let clauses: Vec<&str> = tasks
+        .iter()
+        .filter_map(|task| task.items.first())
+        .map(|item| item.text.trim().trim_end_matches('。').trim_end())
+        .filter(|clause| !clause.is_empty())
+        .take(HEADLINE_CLAUSES)
+        .collect();
+    if clauses.is_empty() {
+        return String::new();
+    }
+    format!("{}。", clauses.join("；"))
 }
 
 fn ping_session_id() -> Option<String> {
@@ -550,8 +757,12 @@ fn complete_stale_tasks(
             task.state = State::Done;
             task.next.clear();
             task.ask.clear();
-            task.details
-                .push(format!("超過 {STALE_TASK_DAYS} 天沒有更新，備份時自動結案"));
+            // Stamped with the sweep's own clock, so the diary files this
+            // bullet under the day the backup closed the task.
+            task.details.push(Detail::Timed {
+                at: now,
+                text: format!("超過 {STALE_TASK_DAYS} 天沒有更新，備份時自動結案"),
+            });
             task.updated_at = now;
             Ok(())
         })?;
@@ -1614,7 +1825,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                     summary: summary.unwrap_or_default(),
                     next: next.unwrap_or_default(),
                     ask: ask.unwrap_or_default(),
-                    details: detail,
+                    details: detail.into_iter().map(Detail::now).collect(),
                     updated_at: Utc::now(),
                     directory: context.directory,
                     branch: context.branch,
@@ -1703,7 +1914,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 if let Some(ask) = ask {
                     task.ask = ask;
                 }
-                task.details.extend(detail);
+                task.details.extend(detail.into_iter().map(Detail::now));
                 task.record_session(AgentSession::detect(agent, session_id));
                 task.refresh_context(WorkContext::detect(current_dir));
                 Ok(())
@@ -1901,7 +2112,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 if let Some(summary) = summary {
                     task.summary = summary;
                 }
-                task.details.extend(detail);
+                task.details.extend(detail.into_iter().map(Detail::now));
                 task.next.clear();
                 task.ask.clear();
                 task.refresh_context(WorkContext::detect(current_dir));
@@ -2146,7 +2357,7 @@ mod tests {
             tasks_dir.join("AW-0001.json"),
             r#"{"id":"AW-0001","project":"demo","title":"Old task","state":"working",
                 "summary":"","next":"","updated_at":"2026-01-01T00:00:00Z",
-                "directory":"/tmp/demo"}"#,
+                "directory":"/tmp/demo","details":["寫了 parser","跑過測試"]}"#,
         )
         .unwrap();
 
@@ -2157,6 +2368,55 @@ mod tests {
         assert!(task.sessions.is_empty());
         assert!(task.ask.is_empty());
         assert_eq!(task.kickoff, None);
+        // Bullets written before timestamps existed still load, untimed.
+        assert_eq!(
+            task.details,
+            vec![
+                Detail::Plain("寫了 parser".to_owned()),
+                Detail::Plain("跑過測試".to_owned()),
+            ]
+        );
+        assert_eq!(task.details[0].at(), None);
+        assert_eq!(task.details[0].text(), "寫了 parser");
+    }
+
+    #[test]
+    fn details_keep_both_shapes_and_survive_a_save_byte_for_byte() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let mut task = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
+        task.details = vec![
+            Detail::Plain("舊的紀錄，沒有時間".to_owned()),
+            Detail::Timed {
+                at: "2026-09-08T02:30:00Z".parse().unwrap(),
+                text: "把四捨五入移到總計之後".to_owned(),
+            },
+        ];
+        store.save(&task).unwrap();
+        let path = directory.path().join("tasks").join("AW-0001.json");
+        let written = fs::read_to_string(&path).unwrap();
+
+        // Untagged serde writes each variant back the way it arrived: an old
+        // bullet stays a bare string instead of being silently given a
+        // timestamp it never had.
+        assert!(written.contains(r#""舊的紀錄，沒有時間","#), "{written}");
+        assert!(
+            written.contains(r#""at": "2026-09-08T02:30:00Z""#),
+            "{written}"
+        );
+
+        let loaded = store.load("AW-0001").unwrap();
+        assert_eq!(loaded, task);
+        assert_eq!(loaded.details[0].at(), None);
+        assert_eq!(
+            loaded.details[1].at(),
+            Some("2026-09-08T02:30:00Z".parse().unwrap())
+        );
+
+        // Saving what was just loaded must not move a byte: a mixed file that
+        // any `aw update` rewrites has to come back out identical.
+        store.save(&loaded).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
     }
 
     #[test]
@@ -2260,7 +2520,7 @@ mod tests {
             summary: "Half done".to_owned(),
             next: "Ask the client".to_owned(),
             ask: "Ship it or not?".to_owned(),
-            details: vec!["Wrote the parser".to_owned()],
+            details: vec![Detail::Plain("Wrote the parser".to_owned())],
             updated_at: Utc::now() - TimeDelta::days(age_days),
             directory: PathBuf::from("/tmp/demo"),
             branch: None,
@@ -2295,12 +2555,17 @@ mod tests {
         assert_eq!(swept.next, "");
         assert_eq!(swept.ask, "");
         assert_eq!(
-            swept.details,
-            vec![
-                "Wrote the parser".to_owned(),
-                "超過 5 天沒有更新，備份時自動結案".to_owned()
-            ]
+            swept
+                .details
+                .iter()
+                .map(Detail::text)
+                .collect::<Vec<&str>>(),
+            vec!["Wrote the parser", "超過 5 天沒有更新，備份時自動結案"]
         );
+        // The bullet the sweep wrote carries the sweep's own time, so the diary
+        // files it under the day the backup ran; the old one stays untimed.
+        assert_eq!(swept.details[0].at(), None);
+        assert_eq!(swept.details[1].at(), Some(swept.updated_at));
         assert!(swept.updated_at > Utc::now() - TimeDelta::minutes(1));
         // Queued work is meant to sit still, history is already closed, and a
         // task touched today is simply in flight — none of them is abandoned.
@@ -2810,7 +3075,7 @@ mod tests {
         });
         store.save(&kicked).unwrap();
         let mut worked = queued("AW-0034", "ClinicBase", Path::new("/tmp/clinicbase"));
-        worked.details = vec!["把四捨五入移到總計之後".to_owned()];
+        worked.details = vec![Detail::now("把四捨五入移到總計之後".to_owned())];
         store.save(&worked).unwrap();
 
         for id in ["AW-0033", "AW-0034"] {
@@ -2832,6 +3097,136 @@ mod tests {
             "{error}"
         );
         assert_eq!(store.load("AW-0032").unwrap(), working);
+    }
+
+    /// A day of the diary as `day_headline` sees it: one task, its bullets in
+    /// the order they were logged.
+    fn journal_task(id: &str, seconds: i64, texts: &[&str]) -> JournalTask {
+        JournalTask {
+            id: id.to_owned(),
+            title: "任務".to_owned(),
+            project: "demo".to_owned(),
+            agent: None,
+            done_today: false,
+            seconds,
+            items: texts
+                .iter()
+                .map(|text| JournalItem {
+                    at: None,
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_headline_joins_at_most_three_first_outcomes_into_one_sentence() {
+        let day = [
+            journal_task("A", 300, &["修好發票四捨五入。", "順手補了註解"]),
+            // Pinged that day but logged nothing: nothing to say about it.
+            journal_task("B", 200, &[]),
+            journal_task("C", 100, &["  補上迴歸測試  "]),
+            journal_task("D", 50, &["把設定搬到 config。"]),
+            journal_task("E", 10, &["第四件事，headline 放不下"]),
+        ];
+
+        // Only each task's FIRST bullet, at most three of them, each stripped of
+        // its own 。 before the single closing one.
+        assert_eq!(
+            day_headline(&day),
+            "修好發票四捨五入；補上迴歸測試；把設定搬到 config。"
+        );
+
+        // Nothing logged all day: the client shows the day quietly.
+        assert_eq!(day_headline(&[]), "");
+        assert_eq!(day_headline(&[journal_task("A", 300, &[])]), "");
+        assert_eq!(day_headline(&[journal_task("A", 300, &["。"])]), "");
+        assert_eq!(day_headline(&[journal_task("A", 300, &["   "])]), "");
+    }
+
+    #[test]
+    fn journal_month_files_pings_and_bullets_under_their_local_day() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let first = chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+        let second = chrono::NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+        let (first_midnight, second_midnight) = (
+            local_midnight(first).unwrap(),
+            local_midnight(second).unwrap(),
+        );
+        let moment = |epoch: i64| DateTime::from_timestamp(epoch, 0).unwrap();
+
+        // One task worked on both days, logging an outcome on each.
+        let mut worked = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
+        worked.state = State::Working;
+        worked.agent = Some("claude".to_owned());
+        worked.updated_at = moment(second_midnight + 20 * 3600);
+        worked.details = vec![
+            Detail::Timed {
+                at: moment(first_midnight + 10 * 3600),
+                text: "修好發票四捨五入。".to_owned(),
+            },
+            Detail::Timed {
+                at: moment(second_midnight + 11 * 3600),
+                text: "補上迴歸測試".to_owned(),
+            },
+        ];
+        store.save(&worked).unwrap();
+        for offset in [0, 60, 120] {
+            store
+                .record_ping("AW-0001", first_midnight + 10 * 3600 + offset)
+                .unwrap();
+        }
+        for offset in [0, 60] {
+            store
+                .record_ping("AW-0001", second_midnight + 11 * 3600 + offset)
+                .unwrap();
+        }
+
+        // A task with no heartbeats at all, closed on the second day, whose
+        // only bullet is an untimed one from before timestamps existed.
+        let mut finished = queued("AW-0002", "ClinicBase", Path::new("/tmp/clinicbase"));
+        finished.state = State::Done;
+        finished.updated_at = moment(second_midnight + 15 * 3600);
+        finished.details = vec![Detail::Plain("把設定搬到 config。".to_owned())];
+        store.save(&finished).unwrap();
+
+        let days = journal_month(&store, "2026-09").unwrap();
+
+        // September has 30 days; only the two with something recorded show up.
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].date, "2026-09-07");
+        assert_eq!(days[0].seconds, 120);
+        assert_eq!(days[0].headline, "修好發票四捨五入。");
+        assert_eq!(days[0].tasks.len(), 1);
+        assert_eq!(days[0].tasks[0].id, "AW-0001");
+        assert_eq!(days[0].tasks[0].agent.as_deref(), Some("claude"));
+        assert!(!days[0].tasks[0].done_today);
+        // Only that day's bullet belongs to that day.
+        assert_eq!(days[0].tasks[0].items.len(), 1);
+        assert_eq!(days[0].tasks[0].items[0].text, "修好發票四捨五入。");
+
+        assert_eq!(days[1].date, "2026-09-08");
+        assert_eq!(days[1].seconds, 60);
+        assert_eq!(days[1].headline, "補上迴歸測試；把設定搬到 config。");
+        // Longest first: the untimed task recorded no time at all.
+        assert_eq!(days[1].tasks.len(), 2);
+        assert_eq!(days[1].tasks[0].id, "AW-0001");
+        assert_eq!(days[1].tasks[0].seconds, 60);
+        assert!(!days[1].tasks[0].done_today);
+        assert_eq!(days[1].tasks[1].id, "AW-0002");
+        assert_eq!(days[1].tasks[1].seconds, 0);
+        // An old untimed bullet surfaces on the day the task was last touched.
+        assert!(days[1].tasks[1].done_today);
+        assert_eq!(days[1].tasks[1].items[0].at, None);
+        assert_eq!(days[1].tasks[1].items[0].text, "把設定搬到 config。");
+
+        // A month nothing happened in is empty, not an error.
+        assert!(journal_month(&store, "2026-08").unwrap().is_empty());
+        let bad = journal_month(&store, "2026-13").unwrap_err().to_string();
+        assert!(bad.contains("invalid month"), "{bad}");
+        let garbage = journal_month(&store, "nope").unwrap_err().to_string();
+        assert!(garbage.contains("month must look like"), "{garbage}");
     }
 
     #[test]

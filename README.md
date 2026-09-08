@@ -127,6 +127,15 @@ toggle. Cards flash briefly when their cue changes. A toggle switches the same
 data into a kanban view — one column per state, backlog first — where you can
 queue a new item and kick one off without leaving the browser.
 
+The same server also serves a work diary at `/diary`, with daily, weekly, and
+monthly views of what actually got done. Work-log bullets (`--detail`) are now
+timestamped when they are written, so each one lands on the day it happened;
+older untimed bullets show up on the day their task was last touched. Each
+day's headline is built from the day's own logged outcomes — the first bullet
+of its longest-running tasks, joined into one sentence — so nothing is invented
+and no model is involved. The feed behind the page is
+`/journal.json?month=YYYY-MM`.
+
 `aw watch` renders the same grouping with ANSI colors — green working, yellow
 waiting, magenta review — and hides done tasks unless `--all` is supplied.
 

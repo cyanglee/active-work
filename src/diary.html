@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作日誌</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📓</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Iansui&family=Klee+One:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  /* 日誌是「翻手帳」的頁面，跟看板刻意不同調：淺色紙、靛藍線、螢光筆。
+     只有兩個顏色會說話（靛藍與螢光黃），專案不上色 —— 專案名走中性框線籤。 */
+  :root {
+    color-scheme: light;
+    --bg:#fbfaf6; --card:#ffffff; --text:#232433; --muted:#8b8a94; --border:#e6e4dc;
+    --indigo:#3b4c9b;           /* 靛藍：框線與標題 */
+    --hl:#f9e79a;               /* 螢光筆：每天的一句話 */
+    --zh:"Iansui","Klee One",cursive;
+    --latin:"Klee One","Iansui",sans-serif;
+  }
+  * { box-sizing:border-box; margin:0; font-style:normal; }   /* 全站不用斜體 */
+  body { background:var(--bg); color:var(--text); font-family:var(--zh); font-size:15px;
+         line-height:1.85; max-width:1060px; margin:0 auto; padding:36px 26px 80px; }
+  :focus-visible { outline:2px solid var(--indigo); outline-offset:2px; }
+
+  header { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+  h1 { font-size:26px; font-weight:400; letter-spacing:.14em; color:var(--indigo); }
+  .caption { font-family:var(--latin); font-size:13px; color:var(--muted); }
+  .seg { margin-left:auto; align-self:center; display:flex; font-family:var(--latin); font-size:13px;
+         border:1px solid var(--border); border-radius:7px; overflow:hidden; background:var(--card); }
+  .seg button { font:inherit; color:var(--muted); background:none; border:none; cursor:pointer;
+                padding:3px 14px; }
+  .seg button + button { border-left:1px solid var(--border); }
+  .seg button.on { background:var(--indigo); color:#fff; font-weight:600;
+                   border-left-color:var(--indigo); }   /* 蓋掉分隔線，讓它像一枚印章 */
+  .back { font-family:var(--latin); font-size:12.5px; color:var(--muted); text-decoration:none;
+          align-self:center; }
+  .back:hover { color:var(--indigo); }
+  .rule { border-bottom:2px solid var(--indigo); opacity:.85; margin:14px 0 18px; }
+
+  .periodbar { display:flex; gap:6px; margin-bottom:18px; }
+  .periodbar button { font-family:var(--latin); font-size:12.5px; color:var(--indigo); cursor:pointer;
+                      border:1px solid var(--border); border-radius:7px; padding:3px 12px;
+                      background:var(--card); }
+  .periodbar button:hover { border-color:var(--indigo); }
+
+  main { animation:fade .16s ease-out; }
+  @keyframes fade { from { opacity:0; } }
+
+  /* ---- 週：手帳攤開的一週七格 ---- */
+  .spread { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); border:2px solid var(--indigo);
+            border-radius:12px; overflow:hidden; background:var(--card); }
+  .cell { font:inherit; color:inherit; text-align:left; background:none; cursor:pointer;
+          border:none; border-right:1px solid var(--border); padding:12px 12px 14px; min-height:190px;
+          display:flex; flex-direction:column; gap:8px; }
+  .cell:last-child { border-right:none; }
+  .cell:hover { background:#fbfaf6; }
+  .cell .top { display:flex; align-items:baseline; gap:8px; font-family:var(--latin); }
+  .cell .n { font-size:26px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .cell .w { font-size:12px; color:var(--muted); font-family:var(--zh); }
+  .cell .time { margin-left:auto; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .cell.today { background:#f4f5fb; }
+  .cell.today .n { color:var(--indigo); }
+  .cell.on { box-shadow:inset 0 0 0 2px var(--indigo); }
+  .cell .hl { display:block; font-size:13.5px; line-height:1.8; text-wrap:pretty; }
+  .cell .rest { display:block; color:var(--muted); font-size:13px; }
+  mark { background:linear-gradient(transparent 55%, var(--hl) 55%); color:inherit; padding:0 1px; }
+
+  /* ---- 展開的一天（週視圖底下 / 日視圖本身） ---- */
+  .detail { margin-top:30px; background:var(--card); border:1px solid var(--border); border-radius:12px;
+            padding:26px 30px 24px; }
+  main > .detail:first-child { margin-top:0; }
+  .detail .head { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap;
+                  border-bottom:2px solid var(--indigo); padding-bottom:12px; margin-bottom:16px; }
+  .detail .d { font-family:var(--latin); font-size:36px; font-weight:600; color:var(--indigo);
+               line-height:1; font-variant-numeric:tabular-nums; }
+  .detail .wk { font-size:16px; }
+  .detail .tt { margin-left:auto; font-family:var(--latin); font-size:13px; color:var(--muted); }
+  .detail .tt b { color:var(--text); font-weight:600; }
+  .detail .hl { font-size:17.5px; line-height:2; max-width:60ch; margin-bottom:16px; text-wrap:pretty; }
+  .detail .hl mark { background:linear-gradient(transparent 52%, var(--hl) 52%); padding:0 2px; }
+
+  .log { display:grid; gap:10px; }
+  .row { display:grid; grid-template-columns:52px 104px minmax(0,1fr); gap:14px; align-items:baseline; }
+  .row time { font-family:var(--latin); font-size:12px; color:var(--muted); text-align:right;
+              font-variant-numeric:tabular-nums; }
+  /* 專案不上色：中性框線籤，跟看板的顏色系統刻意分開 */
+  .row .proj { font-family:var(--latin); font-size:11.5px; font-weight:600; letter-spacing:.03em;
+               padding:1px 8px; border-radius:5px; text-align:center; color:var(--muted);
+               border:1px solid var(--border); overflow:hidden; text-overflow:ellipsis;
+               white-space:nowrap; }
+  .row .what { max-width:60ch; }
+  .row .what.faint { color:var(--muted); }
+  .row .what small { color:var(--muted); font-family:var(--latin); font-size:11.5px; margin-left:8px; }
+  .row .stamp { font-family:var(--latin); font-size:11px; font-weight:600; color:var(--indigo);
+                border:1px solid var(--indigo); border-radius:5px; padding:0 6px; margin-left:8px;
+                white-space:nowrap; }
+
+  /* ---- 月：週一起算的月曆 ---- */
+  .month { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px;
+           background:var(--border); border:1px solid var(--border); border-radius:12px;
+           overflow:hidden; }
+  .month .wd { background:var(--card); font-size:12px; color:var(--muted); text-align:center;
+               padding:6px 2px; }
+  .month .mc { background:var(--card); min-height:96px; padding:8px 9px; display:flex;
+               flex-direction:column; gap:4px; border:none; font:inherit; color:inherit;
+               text-align:left; }
+  .month button.mc { cursor:pointer; }
+  .month button.mc:hover { background:#fbfaf6; }
+  .month .mc.blank { background:#f7f6f1; }
+  .month .mc .n { font-family:var(--latin); font-size:17px; font-weight:600;
+                  font-variant-numeric:tabular-nums; }
+  .month .mc .time { font-family:var(--latin); font-size:11px; color:var(--muted);
+                     font-variant-numeric:tabular-nums; }
+  .month .mc .one { font-size:12px; line-height:1.5; overflow:hidden; display:-webkit-box;
+                    -webkit-box-orient:vertical; -webkit-line-clamp:1; }
+  .month .mc.today { box-shadow:inset 0 0 0 2px var(--indigo); }
+  .month .mc.today .n { color:var(--indigo); }
+
+  .note { margin-top:16px; color:var(--muted); font-size:13.5px; }
+  .hint { margin-top:22px; color:var(--muted); font-size:13.5px; }
+  .err { margin-top:16px; color:var(--text); font-size:14px; background:var(--card);
+         border:1px solid var(--border); border-left:4px solid var(--indigo); border-radius:8px;
+         padding:12px 16px; line-height:1.7; }
+  .err code { font-family:var(--latin); font-size:12.5px; color:var(--muted); }
+
+  @media (max-width:860px) {
+    body { padding:26px 16px 60px; }
+    .spread { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .cell { border-bottom:1px solid var(--border); min-height:0; }
+    .detail { padding:20px 16px 18px; }
+    .row { grid-template-columns:52px minmax(0,1fr); }
+    .row .proj { display:none; }
+    .month .mc { min-height:62px; padding:6px 4px; }
+    .month .mc .n { font-size:15px; }
+    .month .mc .time { font-size:10px; white-space:nowrap; }   /* 窄螢幕不讓 2h 40m 斷行 */
+    .month .mc .one { display:none; }
+  }
+  @media (max-width:430px) {
+    .spread { grid-template-columns:minmax(0,1fr); }
+    .seg { margin-left:0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    main { animation:none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>工作日誌</h1>
+  <span class="caption" id="caption">載入中…</span>
+  <div class="seg" id="viewSwitch" role="group" aria-label="檢視方式">
+    <button type="button" data-view="d">日</button>
+    <button type="button" data-view="w">週</button>
+    <button type="button" data-view="m">月</button>
+  </div>
+  <a class="back" href="/">回看板</a>
+</header>
+<div class="rule"></div>
+<nav class="periodbar" id="periodbar" aria-label="切換期間">
+  <button type="button" id="prev"></button>
+  <button type="button" id="next"></button>
+</nav>
+<main id="view"></main>
+<script>
+const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const view = document.getElementById('view');
+const caption = document.getElementById('caption');
+const viewSwitch = document.getElementById('viewSwitch');
+const prevButton = document.getElementById('prev');
+const nextButton = document.getElementById('next');
+
+// 一個月抓一次就留著（journal.json 是唯讀的彙整，不做輪詢）。
+const CACHE = new Map();     // "YYYY-MM" -> Map<"YYYY-MM-DD", day>
+const INFLIGHT = new Map();  // "YYYY-MM" -> Promise
+let renderToken = 0;         // 換頁比抓資料快時，只讓最後一次 render 寫畫面
+let expanded = null;         // 週視圖底下展開的那一天
+
+function esc(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function fmtDuration(seconds) {
+  const minutes = Math.floor((seconds || 0) / 60);
+  if (minutes < 1) return '<1m';
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+}
+
+/* ---- 日期都用本地時間算：字串 YYYY-MM-DD 進出，中間走 new Date(y, m-1, d) ---- */
+function pad(n) { return String(n).padStart(2, '0'); }
+function ymd(date) { return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`; }
+function ym(date) { return `${date.getFullYear()}-${pad(date.getMonth() + 1)}`; }
+function parseYmd(text) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text || ''));
+  if (!m) return null;
+  const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+function parseYm(text) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(text || ''));
+  if (!m) return null;
+  const date = new Date(Number(m[1]), Number(m[2]) - 1, 1);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+function addDays(date, days) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+function addMonths(date, months) {
+  return new Date(date.getFullYear(), date.getMonth() + months, 1);
+}
+function weekdayIndex(date) { return (date.getDay() + 6) % 7; }   // 0 = 週一
+function mondayOf(date) { return addDays(date, -weekdayIndex(date)); }
+function todayYmd() { return ymd(new Date()); }
+
+/* ---- 路由：#/d/YYYY-MM-DD、#/w/YYYY-MM-DD（週一）、#/m/YYYY-MM ---- */
+function currentRoute() {
+  const hash = location.hash || '';
+  const daily = /^#\/d\/(\d{4}-\d{2}-\d{2})$/.exec(hash);
+  if (daily && parseYmd(daily[1])) return { kind: 'd', date: parseYmd(daily[1]) };
+  const weekly = /^#\/w\/(\d{4}-\d{2}-\d{2})$/.exec(hash);
+  if (weekly && parseYmd(weekly[1])) return { kind: 'w', date: mondayOf(parseYmd(weekly[1])) };
+  const monthly = /^#\/m\/(\d{4}-\d{2})$/.exec(hash);
+  if (monthly && parseYm(monthly[1])) return { kind: 'm', date: parseYm(monthly[1]) };
+  return { kind: 'w', date: mondayOf(new Date()) };   // 預設：本週
+}
+
+function hashFor(kind, date) {
+  if (kind === 'd') return `#/d/${ymd(date)}`;
+  if (kind === 'w') return `#/w/${ymd(mondayOf(date))}`;
+  return `#/m/${ym(date)}`;
+}
+
+function goto(kind, date) {
+  const next = hashFor(kind, date);
+  if (location.hash === next) render();
+  else location.hash = next;
+}
+
+// 換視圖時停在「差不多同一個時間點」：期間裡有今天就用今天，否則用期間的第一天。
+function anchorOf(route) {
+  if (route.kind === 'd') return route.date;
+  const today = new Date();
+  if (route.kind === 'w') {
+    const start = route.date;
+    const end = addDays(start, 6);
+    return today >= start && today <= end ? today : start;
+  }
+  return ym(today) === ym(route.date) ? today : route.date;
+}
+
+function shift(route, step) {
+  if (route.kind === 'd') return addDays(route.date, step);
+  if (route.kind === 'w') return addDays(route.date, step * 7);
+  return addMonths(route.date, step);
+}
+
+/* ---- 資料 ---- */
+function monthsFor(route) {
+  if (route.kind === 'm') return [ym(route.date)];
+  if (route.kind === 'd') return [ym(route.date)];
+  const months = [];
+  for (let i = 0; i < 7; i++) {
+    const key = ym(addDays(route.date, i));
+    if (!months.includes(key)) months.push(key);   // 跨月的一週會抓兩個月
+  }
+  return months;
+}
+
+function fetchMonth(month) {
+  if (CACHE.has(month)) return Promise.resolve(CACHE.get(month));
+  if (INFLIGHT.has(month)) return INFLIGHT.get(month);
+  const request = fetch(`/journal.json?month=${encodeURIComponent(month)}`, {
+    headers: { 'Accept': 'application/json' },
+  })
+    .then(response => {
+      if (!response.ok) {
+        return response.json().catch(() => null).then(body => {
+          const detail = body && body.error ? body.error : `${response.status} ${response.statusText}`.trim();
+          throw new Error(detail);
+        });
+      }
+      return response.json();
+    })
+    .then(data => {
+      const byDate = new Map();
+      for (const day of (data && data.days) || []) byDate.set(day.date, day);
+      CACHE.set(month, byDate);
+      INFLIGHT.delete(month);
+      return byDate;
+    })
+    .catch(failure => {
+      INFLIGHT.delete(month);          // 失敗不進快取，下次換頁還會再試一次
+      throw failure;
+    });
+  INFLIGHT.set(month, request);
+  return request;
+}
+
+function loadDays(route) {
+  return Promise.all(monthsFor(route).map(fetchMonth)).then(maps => {
+    const days = new Map();
+    for (const map of maps) for (const [date, day] of map) days.set(date, day);
+    return days;
+  });
+}
+
+/* ---- 螢光筆：畫「第一個小句」 ----
+   規則：切在第一個「；」之前，再受上限字數約束（週格 12 字、單日 24 字），取較短的那個；
+   若剛好切在英數字中間，往後延到那個字結束（最多再 12 字），免得把 journal.json 或
+   AW-0074 切一半。 */
+const WORDISH = /[A-Za-z0-9._-]/;
+function headlineHtml(text, cap) {
+  const line = String(text || '');
+  if (!line) return '';
+  const semicolon = line.indexOf('；');
+  let cut = semicolon === -1 ? line.length : semicolon;
+  if (cap && cut > cap) cut = cap;
+  if (cut < line.length && WORDISH.test(line[cut - 1]) && WORDISH.test(line[cut])) {
+    const limit = Math.min(line.length, cut + 12);
+    while (cut < limit && WORDISH.test(line[cut])) cut += 1;
+  }
+  while (cut > 1 && '。，、；'.includes(line[cut - 1])) cut -= 1;   // 螢光筆不畫句號
+  return `<mark>${esc(line.slice(0, cut))}</mark>${esc(line.slice(cut))}`;
+}
+
+/* ---- 一天的明細 ---- */
+function dayRows(day) {
+  const rows = [];
+  for (const task of day.tasks || []) {
+    const items = task.items || [];
+    if (items.length === 0) {
+      // 有 ping 但那天沒寫細節：還是列一行，才看得出時間花在哪。
+      rows.push({ at: null, text: task.title, task, faint: true });
+    } else {
+      for (const item of items) rows.push({ at: item.at || null, text: item.text, task, faint: false });
+    }
+  }
+  const stamp = row => (row.at ? Date.parse(row.at) : NaN);
+  rows.sort((a, b) => {
+    const left = stamp(a);
+    const right = stamp(b);
+    if (Number.isNaN(left) && Number.isNaN(right)) return 0;
+    if (Number.isNaN(left)) return 1;             // 沒時戳的（舊的 detail）排最後
+    if (Number.isNaN(right)) return -1;
+    return left - right;
+  });
+  return rows;
+}
+
+function rowHtml(row) {
+  const task = row.task;
+  const time = row.at ? new Date(row.at) : null;
+  const clock = time && !Number.isNaN(time.getTime())
+    ? `${pad(time.getHours())}:${pad(time.getMinutes())}` : '—';
+  const project = task.project ? `<span class="proj">${esc(task.project)}</span>` : '<span></span>';
+  const meta = [task.id, task.agent ? `via ${task.agent}` : null].filter(Boolean).join(' · ');
+  const done = task.done_today ? '<span class="stamp">完成</span>' : '';
+  return `<div class="row"><time>${esc(clock)}</time>${project}` +
+    `<span class="what${row.faint ? ' faint' : ''}">${esc(row.text)}` +
+    (meta ? `<small>${esc(meta)}</small>` : '') + done + '</span></div>';
+}
+
+function detailHtml(date, day) {
+  const label = `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 · 星期${WEEKDAYS[weekdayIndex(date)]}`;
+  if (!day) {
+    return '<section class="detail"><div class="head">' +
+      `<span class="d">${date.getDate()}</span><span class="wk">${esc(label)}</span></div>` +
+      '<p class="note">沒有工作紀錄</p></section>';
+  }
+  const tasks = day.tasks || [];
+  const projects = new Set(tasks.map(task => task.project).filter(Boolean));
+  const summary = `工作 <b>${esc(fmtDuration(day.seconds))}</b> · ${tasks.length} 個任務` +
+    (projects.size ? ` · ${projects.size} 個專案` : '');
+  const headline = day.headline
+    ? `<p class="hl">${headlineHtml(day.headline, 24)}</p>` : '';
+  const rows = dayRows(day).map(rowHtml).join('');
+  return '<section class="detail"><div class="head">' +
+    `<span class="d">${date.getDate()}</span><span class="wk">${esc(label)}</span>` +
+    `<span class="tt">${summary}</span></div>${headline}` +
+    (rows ? `<div class="log">${rows}</div>` : '<p class="note">這一天只有計時，沒有寫下細節。</p>') +
+    '</section>';
+}
+
+/* ---- 三個視圖 ---- */
+// 標題與前後鍵不等資料：抓不到 journal.json 時它們也要說得出現在停在哪一天。
+function describe(route) {
+  const date = route.date;
+  if (route.kind === 'd') {
+    caption.textContent =
+      `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日 · 星期${WEEKDAYS[weekdayIndex(date)]}`;
+    prevButton.textContent = '← 前一天';
+    nextButton.textContent = '後一天 →';
+    return;
+  }
+  if (route.kind === 'm') {
+    caption.textContent = `${date.getFullYear()} 年 ${date.getMonth() + 1} 月`;
+    prevButton.textContent = '← 上一月';
+    nextButton.textContent = '下一月 →';
+    return;
+  }
+  const sunday = addDays(date, 6);
+  const sameMonth = date.getMonth() === sunday.getMonth();
+  caption.textContent = `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日 – ` +
+    (sameMonth ? `${sunday.getDate()} 日` : `${sunday.getMonth() + 1} 月 ${sunday.getDate()} 日`);
+  prevButton.textContent = '← 上一週';
+  nextButton.textContent = '下一週 →';
+}
+
+function renderDaily(route, days) {
+  view.innerHTML = detailHtml(route.date, days.get(ymd(route.date)));
+}
+
+function renderWeekly(route, days) {
+  const monday = route.date;
+  const today = todayYmd();
+  const dates = [];
+  for (let i = 0; i < 7; i++) dates.push(addDays(monday, i));
+  const withData = dates.map(ymd).filter(key => days.has(key));
+  if (!expanded || !dates.some(date => ymd(date) === expanded)) {
+    // 預設展開：這週有今天就今天，否則是最後一個有紀錄的日子。
+    expanded = dates.some(date => ymd(date) === today) ? today
+      : (withData.length ? withData[withData.length - 1] : null);
+  }
+
+  const cells = dates.map(date => {
+    const key = ymd(date);
+    const day = days.get(key);
+    const classes = ['cell'];
+    if (key === today) classes.push('today');
+    if (key === expanded) classes.push('on');
+    const time = day ? fmtDuration(day.seconds) : '';
+    // 格子是 <button>，裡面只能放 phrasing content，所以用 span 不用 p。
+    const body = day
+      ? (day.headline
+        ? `<span class="hl">${headlineHtml(day.headline, 12)}</span>`
+        : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
+      : '<span class="rest">—</span>';
+    return `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}"` +
+      ` aria-pressed="${key === expanded}">` +
+      `<span class="top"><span class="n">${date.getDate()}</span>` +
+      `<span class="w">${WEEKDAYS[weekdayIndex(date)]}</span>` +
+      `<span class="time">${esc(time)}</span></span>${body}</button>`;
+  }).join('');
+
+  let below = '';
+  if (!withData.length) below = '<p class="note">這一週還沒有紀錄</p>';
+  else if (expanded) below = detailHtml(parseYmd(expanded), days.get(expanded));
+  else below = '<p class="hint">點一天看那天的細節。</p>';
+  view.innerHTML = `<div class="spread">${cells}</div>${below}`;
+}
+
+function renderMonthly(route, days) {
+  const first = route.date;
+  const today = todayYmd();
+  const lead = weekdayIndex(first);
+  const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  let cells = WEEKDAYS.map(name => `<div class="wd">${name}</div>`).join('');
+  for (let i = 0; i < lead; i++) cells += '<div class="mc blank"></div>';
+  let any = false;
+  for (let dayOfMonth = 1; dayOfMonth <= daysInMonth; dayOfMonth++) {
+    const date = new Date(first.getFullYear(), first.getMonth(), dayOfMonth);
+    const key = ymd(date);
+    const day = days.get(key);
+    if (day) any = true;
+    const classes = ['mc'];
+    if (key === today) classes.push('today');
+    const time = day ? `<span class="time">${esc(fmtDuration(day.seconds))}</span>` : '';
+    const line = day && day.headline ? `<span class="one">${esc(day.headline)}</span>` : '';
+    cells += `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}">` +
+      `<span class="n">${dayOfMonth}</span>${time}${line}</button>`;
+  }
+  const tail = (7 - ((lead + daysInMonth) % 7)) % 7;
+  for (let i = 0; i < tail; i++) cells += '<div class="mc blank"></div>';
+  view.innerHTML = `<div class="month">${cells}</div>` +
+    (any ? '' : '<p class="note">這個月還沒有紀錄</p>');
+}
+
+/* ---- render ---- */
+function markSwitch(kind) {
+  for (const button of viewSwitch.querySelectorAll('button[data-view]')) {
+    button.classList.toggle('on', button.dataset.view === kind);
+  }
+}
+
+function showError(route, failure) {
+  const detail = failure && failure.message ? failure.message : String(failure);
+  view.innerHTML = '<p class="err">讀不到日誌資料，畫面先停在這裡。' +
+    `<br><code>GET /journal.json?month=${esc(monthsFor(route)[0])} → ${esc(detail)}</code></p>`;
+}
+
+function render() {
+  const route = currentRoute();
+  const token = ++renderToken;
+  markSwitch(route.kind);
+  describe(route);
+  loadDays(route).then(days => {
+    if (token !== renderToken) return;
+    if (route.kind === 'd') renderDaily(route, days);
+    else if (route.kind === 'm') renderMonthly(route, days);
+    else renderWeekly(route, days);
+  }).catch(failure => {
+    if (token !== renderToken) return;
+    showError(route, failure);
+  });
+}
+
+viewSwitch.addEventListener('click', event => {
+  const button = event.target.closest('button[data-view]');
+  if (!button) return;
+  const route = currentRoute();
+  if (button.dataset.view === route.kind) return;
+  expanded = null;
+  goto(button.dataset.view, anchorOf(route));
+});
+
+view.addEventListener('click', event => {
+  const cell = event.target.closest('button[data-date]');
+  if (!cell) return;
+  const route = currentRoute();
+  if (route.kind === 'm') { goto('d', parseYmd(cell.dataset.date)); return; }
+  expanded = cell.dataset.date;          // 週視圖：就地展開那一天
+  render();
+});
+
+prevButton.addEventListener('click', () => step(-1));
+nextButton.addEventListener('click', () => step(1));
+
+function step(direction) {
+  const route = currentRoute();
+  expanded = null;
+  goto(route.kind, shift(route, direction));
+}
+
+document.addEventListener('keydown', event => {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  const target = event.target;
+  if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+  event.preventDefault();
+  step(event.key === 'ArrowLeft' ? -1 : 1);
+});
+
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body>
+</html>

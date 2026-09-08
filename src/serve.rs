@@ -11,6 +11,7 @@ use tiny_http::{Header, Method, Response, Server};
 use crate::{AddRequest, KickAgent, KickOptions, State, Store};
 
 const BOARD_HTML: &str = include_str!("board.html");
+const DIARY_HTML: &str = include_str!("diary.html");
 
 /// A board button never sends more than a few hundred bytes; anything larger is
 /// a mistake or an attack, and reading it would only waste memory.
@@ -47,9 +48,16 @@ pub fn run(store: &Store, port: u16) -> Result<()> {
             (Method::Get, "/" | "/index.html") => {
                 page(BOARD_HTML.to_owned(), "text/html; charset=utf-8", 200)
             }
+            (Method::Get, "/diary") => page(DIARY_HTML.to_owned(), "text/html; charset=utf-8", 200),
             (Method::Get, "/tasks.json") => match tasks_json(store) {
                 Ok(payload) => page(payload, "application/json", 200),
                 Err(error) => error_page(error),
+            },
+            // The month is the only thing a caller supplies here, so a failure
+            // is the request's to fix, not the server's.
+            (Method::Get, "/journal.json") => match journal_json(store, query) {
+                Ok(payload) => page(payload, "application/json", 200),
+                Err(error) => json_error(error, 400),
             },
             // The X-AW header forces a CORS preflight, which this server never
             // answers — so cross-origin pages cannot fire these state changes.
@@ -322,6 +330,17 @@ pub fn tasks_json(store: &Store) -> Result<String> {
                 crate::active_seconds(&pings, 300).into(),
             );
             object.insert("last_ping".to_owned(), pings.last().copied().into());
+            // The board only ever prints bullets, and half of them are still
+            // bare strings on disk. Flattening here keeps one shape for it to
+            // render; timestamps reach the diary through /journal.json.
+            if !task.details.is_empty() {
+                let bullets: Vec<serde_json::Value> = task
+                    .details
+                    .iter()
+                    .map(|detail| serde_json::Value::from(detail.text()))
+                    .collect();
+                object.insert("details".to_owned(), bullets.into());
+            }
         }
         values.push(value);
     }
@@ -332,6 +351,22 @@ pub fn tasks_json(store: &Store) -> Result<String> {
         "projects": crate::project_homes(&tasks),
     });
     serde_json::to_string(&payload).context("could not serialize tasks")
+}
+
+/// The diary's month feed: one entry per local day that has anything to show.
+/// Read-only, like `/tasks.json`, so it needs no X-AW header — the Host guard
+/// above is what keeps another origin from reading it.
+pub fn journal_json(store: &Store, query: &str) -> Result<String> {
+    let Some(month) = query_param(query, "month") else {
+        bail!("missing month parameter; use ?month=YYYY-MM");
+    };
+    let days = crate::journal_month(store, &month)?;
+    let payload = serde_json::json!({
+        "generated_at": Utc::now(),
+        "month": month,
+        "days": days,
+    });
+    serde_json::to_string(&payload).context("could not serialize the journal")
 }
 
 fn page(body: String, content_type: &str, status: u16) -> Response<Cursor<Vec<u8>>> {
@@ -350,7 +385,7 @@ fn page(body: String, content_type: &str, status: u16) -> Response<Cursor<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{State, Task};
+    use crate::{Detail, State, Task};
     use std::path::PathBuf;
     use tempfile::tempdir;
 
@@ -411,6 +446,73 @@ mod tests {
         assert!(value["generated_at"].is_string());
         // The add form picks a project from this list.
         assert_eq!(value["projects"][0]["name"], "ClinicBase");
+    }
+
+    #[test]
+    fn tasks_json_flattens_bullets_so_the_board_can_print_them() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let mut fixture = task("CB-1", State::Working);
+        fixture.details = vec![
+            Detail::Plain("舊的紀錄".to_owned()),
+            Detail::now("補上迴歸測試".to_owned()),
+        ];
+        store.save(&fixture).unwrap();
+
+        let value: serde_json::Value = serde_json::from_str(&tasks_json(&store).unwrap()).unwrap();
+
+        // The board renders each bullet as a string; the timestamps behind them
+        // reach the diary through /journal.json instead.
+        assert_eq!(value["tasks"][0]["details"][0], "舊的紀錄");
+        assert_eq!(value["tasks"][0]["details"][1], "補上迴歸測試");
+    }
+
+    #[test]
+    fn journal_endpoint_reports_a_day_and_refuses_a_bad_month() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let at: chrono::DateTime<Utc> = "2026-09-08T02:30:00Z".parse().unwrap();
+        // Whatever the machine's timezone, the diary files this by its local
+        // day — so the expectations are derived the same way the code is.
+        let local = at.with_timezone(&chrono::Local);
+        let month = local.format("%Y-%m").to_string();
+        let mut fixture = task("CB-1", State::Done);
+        fixture.updated_at = at;
+        fixture.details = vec![Detail::Timed {
+            at,
+            text: "修好發票四捨五入。".to_owned(),
+        }];
+        store.save(&fixture).unwrap();
+
+        let payload = journal_json(&store, &format!("month={month}")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+
+        assert_eq!(value["month"], month);
+        assert!(value["generated_at"].is_string());
+        let days = value["days"].as_array().unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0]["date"], local.format("%Y-%m-%d").to_string());
+        assert_eq!(days[0]["headline"], "修好發票四捨五入。");
+        assert_eq!(days[0]["seconds"], 0);
+        assert_eq!(days[0]["tasks"][0]["id"], "CB-1");
+        assert_eq!(days[0]["tasks"][0]["project"], "ClinicBase");
+        assert_eq!(days[0]["tasks"][0]["done_today"], true);
+        assert_eq!(
+            days[0]["tasks"][0]["items"][0]["text"],
+            "修好發票四捨五入。"
+        );
+        assert_eq!(
+            days[0]["tasks"][0]["items"][0]["at"],
+            "2026-09-08T02:30:00Z"
+        );
+
+        // The month is the caller's to get right, and the route answers 400.
+        let bad = journal_json(&store, "month=2026-13")
+            .unwrap_err()
+            .to_string();
+        assert!(bad.contains("invalid month"), "{bad}");
+        let missing = journal_json(&store, "").unwrap_err().to_string();
+        assert!(missing.contains("missing month"), "{missing}");
     }
 
     #[test]

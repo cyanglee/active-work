@@ -218,6 +218,14 @@ fn details_accumulate_and_show_as_bullets_in_time_report() {
     assert!(text.contains("• Found the bug"), "{text}");
     assert!(text.contains("• Moved rounding to the total"), "{text}");
     assert!(text.find("Found the bug").unwrap() < text.find("Moved rounding").unwrap());
+
+    // Every new bullet is stamped, so the diary can date it. Both entry points
+    // — `aw start --detail` and `aw update --detail` — have to do it.
+    let stored = task_json(home.path(), "CB-1");
+    assert_eq!(stored["details"][0]["text"], "Found the bug");
+    assert!(stored["details"][0]["at"].is_string(), "{stored}");
+    assert_eq!(stored["details"][1]["text"], "Moved rounding to the total");
+    assert!(stored["details"][1]["at"].is_string(), "{stored}");
 }
 
 fn task_json(home: &Path, id: &str) -> serde_json::Value {
