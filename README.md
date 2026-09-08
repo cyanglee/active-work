@@ -95,8 +95,10 @@ refuses to be kicked, and a task whose directory has disappeared says so.
 `aw backup` turns `$AW_HOME` into a git repository on first run and commits
 every change since the last snapshot; if a remote named `origin` exists it
 pushes too. `./install.sh` registers a macOS LaunchAgent that runs it daily at
-10:00 and 22:00 local time (log: `$AW_HOME/backup.log`). To keep a copy off
-this machine, point it at a private repository once:
+10:00 and 22:00 local time (log: `$AW_HOME/backup.log`). That twice-daily run
+also closes any active task nobody has touched for more than 5 days, so the
+board keeps showing work that is really in flight; backlog items are left
+alone. To keep a copy off this machine, point it at a private repository once:
 
 ```bash
 git -C ~/.agent-work remote add origin git@github.com:<you>/agent-work-backup.git

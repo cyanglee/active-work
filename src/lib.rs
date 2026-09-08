@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use clap::{Parser, Subcommand, ValueEnum};
 use directories::UserDirs;
 use fs2::FileExt;
@@ -400,6 +400,12 @@ pub const PING_DEDUPE_SECONDS: i64 = 30;
 /// click or a retried board request, short enough not to block a real retry.
 pub const KICK_DEBOUNCE_SECONDS: i64 = 60;
 
+/// How long an active task may sit untouched before the unattended backup
+/// closes it. A board that still shows work abandoned a week ago stops
+/// answering "what am I working on" honestly, and nobody goes back to tidy it
+/// up by hand — the backup is the only thing that runs on its own, so it does.
+const STALE_TASK_DAYS: i64 = 5;
+
 /// Merge heartbeats into worked time: the sum of gaps between consecutive
 /// pings that are close enough to count as continuous work. Isolated pings
 /// contribute nothing — better to undercount a blip than invent time.
@@ -483,6 +489,10 @@ pub fn backup_store(store: &Store) -> Result<String> {
             ".lock\n.stop-reminder-stamp\nbackup.log\n!tasks/*.json\n!heartbeats/*.log\n",
         )?;
     }
+    // Before the change detection on purpose: sweeping stale tasks is itself a
+    // change worth committing, even on a day when nothing else moved.
+    let completed = complete_stale_tasks(store, Utc::now(), TimeDelta::days(STALE_TASK_DAYS))?;
+    let swept = stale_note(&completed);
     run_git(root, &["add", "-A"])?;
     if run_git(root, &["status", "--porcelain"])?.trim().is_empty() {
         return Ok("Backup: nothing changed.".to_owned());
@@ -507,14 +517,66 @@ pub fn backup_store(store: &Store) -> Result<String> {
     let has_origin = run_git(root, &["remote", "get-url", "origin"]).is_ok();
     if has_origin {
         run_git(root, &["push", "-q"]).context("backup committed but push to origin failed")?;
-        Ok(format!("Backup: committed and pushed ({stamp})."))
+        Ok(format!("Backup: committed and pushed ({stamp}).{swept}"))
     } else {
         Ok(format!(
-            "Backup: committed ({stamp}). Add a remote to push off-machine: \
+            "Backup: committed ({stamp}).{swept} Add a remote to push off-machine: \
              git -C '{}' remote add origin <private repo url>",
             root.display()
         ))
     }
+}
+
+/// Close every active task nobody has touched for `max_age`, and report which
+/// ones were closed. Backlog items are deliberately exempt: queued work is
+/// supposed to sit still, so ageing out is not evidence of abandonment there.
+fn complete_stale_tasks(
+    store: &Store,
+    now: DateTime<Utc>,
+    max_age: TimeDelta,
+) -> Result<Vec<String>> {
+    let mut stale: Vec<String> = store
+        .list()?
+        .into_iter()
+        .filter(|task| task.state.is_active() && now - task.updated_at > max_age)
+        .map(|task| task.id)
+        .collect();
+    stale.sort();
+
+    for id in &stale {
+        // Through `edit` so the store lock and the atomic write still apply:
+        // an agent may well be writing the board while the backup runs.
+        store.edit(id, |task| {
+            task.state = State::Done;
+            task.next.clear();
+            task.ask.clear();
+            task.details
+                .push(format!("超過 {STALE_TASK_DAYS} 天沒有更新，備份時自動結案"));
+            task.updated_at = now;
+            Ok(())
+        })?;
+    }
+    Ok(stale)
+}
+
+/// What the backup says about the tasks it swept — nothing at all when it
+/// swept none, so an ordinary backup report stays a single sentence.
+fn stale_note(completed: &[String]) -> String {
+    if completed.is_empty() {
+        return String::new();
+    }
+    let plural = if completed.len() == 1 {
+        "task"
+    } else {
+        "tasks"
+    };
+    // Ends with a period so the no-remote report does not run this sentence
+    // into the "Add a remote" hint that follows it.
+    format!(
+        " Auto-completed {} stale {plural}: {}.",
+        completed.len(),
+        completed.join(", ")
+    )
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<String> {
@@ -2186,6 +2248,83 @@ mod tests {
         assert!(third.starts_with("Backup: committed"), "{third}");
         let log = run_git(directory.path(), &["log", "--oneline"]).unwrap();
         assert_eq!(log.lines().count(), 2);
+    }
+
+    /// A task as it would look after sitting untouched for `age_days`.
+    fn aged_task(id: &str, state: State, age_days: i64) -> Task {
+        Task {
+            id: id.to_owned(),
+            project: "demo".to_owned(),
+            title: format!("{id} title"),
+            state,
+            summary: "Half done".to_owned(),
+            next: "Ask the client".to_owned(),
+            ask: "Ship it or not?".to_owned(),
+            details: vec!["Wrote the parser".to_owned()],
+            updated_at: Utc::now() - TimeDelta::days(age_days),
+            directory: PathBuf::from("/tmp/demo"),
+            branch: None,
+            dirty: None,
+            agent: None,
+            session_id: None,
+            sessions: Vec::new(),
+            kickoff: None,
+        }
+    }
+
+    #[test]
+    fn backup_completes_active_tasks_left_untouched_for_too_long() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let untouched = [
+            aged_task("AW-0002", State::Backlog, STALE_TASK_DAYS + 1),
+            aged_task("AW-0003", State::Done, STALE_TASK_DAYS + 1),
+            aged_task("AW-0004", State::Working, 0),
+        ];
+        store
+            .save(&aged_task("AW-0001", State::Working, STALE_TASK_DAYS + 1))
+            .unwrap();
+        for task in &untouched {
+            store.save(task).unwrap();
+        }
+
+        let report = backup_store(&store).unwrap();
+
+        let swept = store.load("AW-0001").unwrap();
+        assert_eq!(swept.state, State::Done);
+        assert_eq!(swept.next, "");
+        assert_eq!(swept.ask, "");
+        assert_eq!(
+            swept.details,
+            vec![
+                "Wrote the parser".to_owned(),
+                "超過 5 天沒有更新，備份時自動結案".to_owned()
+            ]
+        );
+        assert!(swept.updated_at > Utc::now() - TimeDelta::minutes(1));
+        // Queued work is meant to sit still, history is already closed, and a
+        // task touched today is simply in flight — none of them is abandoned.
+        for task in &untouched {
+            assert_eq!(&store.load(&task.id).unwrap(), task);
+        }
+        assert!(
+            report.contains("Auto-completed 1 stale task: AW-0001"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn backup_says_nothing_about_stale_tasks_when_every_task_is_fresh() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        store
+            .save(&aged_task("AW-0001", State::Working, STALE_TASK_DAYS - 1))
+            .unwrap();
+
+        let report = backup_store(&store).unwrap();
+
+        assert_eq!(store.load("AW-0001").unwrap().state, State::Working);
+        assert!(!report.contains("Auto-completed"), "{report}");
     }
 
     #[test]
