@@ -34,6 +34,24 @@ aw start \
 Capture the ID printed by `aw start`. Never invent an `AW-NNNN` ID; allocation
 and collision prevention belong to the CLI.
 
+## Queue future work instead of starting it
+
+When the user says 「之後想做 X」「記到待辦」「先排著」, the work is not starting
+now. Queue it — never `aw start`, which would put a thing nobody is doing on
+the active board:
+
+```bash
+aw add --project YourClinic --title "發票四捨五入"     # run in the project dir
+aw add --dir ~/code/landtop --title "Upgrade Rails"   # or name the worktree
+aw backlog                                            # the queue, by project
+aw remove AW-0031                                     # drop it — backlog only
+aw kick AW-0031 --agent codex                         # hand it to an agent
+```
+
+`aw kick` flips the item to `working` and launches an agent with a prompt that
+names the task ID. If THIS conversation was started that way, the prompt names
+your task: use `aw update <that ID>` from the first turn instead of `aw start`.
+
 ## Record authorship so `aw resume` works
 
 Every `aw start` / `aw update` should carry `--agent codex --session-id <id>`,
@@ -61,6 +79,8 @@ One sentence per bullet, outcome not process, same mandatory style.
 
 Use these states deliberately:
 
+- `backlog`: queued for later, nobody is working on it; created only by
+  `aw add` and hidden from `aw`, `aw watch`, and `aw current`.
 - `working`: more agent work remains.
 - `waiting`: a concrete user decision or external dependency is required.
 - `review`: implementation is ready for the user to inspect.

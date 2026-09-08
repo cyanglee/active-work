@@ -4,7 +4,9 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
+use std::process::{Command as ProcessCommand, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -52,6 +54,38 @@ pub enum Command {
         /// environment when omitted.
         #[arg(long)]
         session_id: Option<String>,
+    },
+    /// Queue a task for later without starting work on it.
+    Add {
+        id: Option<String>,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        project: Option<String>,
+        /// Where the work will happen. Defaults to the project's usual
+        /// directory, then to the current worktree.
+        #[arg(long)]
+        dir: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        summary: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        next: Option<String>,
+    },
+    /// Launch an agent on a queued task and move it to working.
+    Kick {
+        id: String,
+        /// Which agent to launch.
+        #[arg(long, value_enum, default_value_t = KickAgent::Claude)]
+        agent: KickAgent,
+        /// Let claude run the task in its own worktree (claude only).
+        #[arg(long)]
+        worktree: bool,
+        /// Print the command and the prompt instead of launching anything.
+        #[arg(long)]
+        print: bool,
+        /// Extra arguments for the agent's own CLI, after `--`.
+        #[arg(last = true)]
+        extra: Vec<String>,
     },
     /// Update the current cue for a task.
     Update {
@@ -126,11 +160,15 @@ pub enum Command {
         #[arg(long, allow_hyphen_values = true)]
         detail: Vec<String>,
     },
-    /// List tasks. Done tasks are hidden unless --all is supplied.
+    /// Delete a queued task. Only backlog items can be removed.
+    Remove { id: String },
+    /// List tasks. Backlog and done tasks are hidden unless --all is supplied.
     List {
         #[arg(long)]
         all: bool,
     },
+    /// List queued tasks, grouped by project.
+    Backlog,
     /// Show the active task for the current worktree.
     Current {
         #[arg(long)]
@@ -154,6 +192,7 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    Backlog,
     Working,
     Waiting,
     Review,
@@ -163,23 +202,50 @@ pub enum State {
 impl State {
     fn marker(self) -> &'static str {
         match self {
+            Self::Backlog => "○",
             Self::Working => "●",
             Self::Waiting => "◐",
             Self::Review => "◆",
             Self::Done => "✓",
         }
     }
+
+    /// Work in flight: it belongs on the board, counts as the worktree's
+    /// current task, and answers `aw current`. Backlog items are only wishes
+    /// and done tasks are history, so neither qualifies.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Working | Self::Waiting | Self::Review)
+    }
 }
 
 impl fmt::Display for State {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = match self {
+            Self::Backlog => "backlog",
             Self::Working => "working",
             Self::Waiting => "waiting",
             Self::Review => "review",
             Self::Done => "done",
         };
         formatter.write_str(value)
+    }
+}
+
+/// The agents `aw kick` knows how to launch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum KickAgent {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl fmt::Display for KickAgent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        })
     }
 }
 
@@ -214,6 +280,9 @@ pub struct Task {
     /// from being overwritten.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<TaskSession>,
+    /// How the task was last kicked off by `aw kick`; None until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kickoff: Option<Kickoff>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +290,28 @@ pub struct TaskSession {
     pub agent: String,
     pub session_id: String,
     pub last_seen: DateTime<Utc>,
+}
+
+/// The last agent launch `aw kick` performed for a task — enough to follow the
+/// conversation it started without going hunting for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kickoff {
+    pub agent: String,
+    pub at: DateTime<Utc>,
+    /// `claude --bg` short id (for `claude attach <id>`), or the codex pid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    /// Where detached stdout/stderr went (codex only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<PathBuf>,
+}
+
+/// The directory a project usually lives in, so a backlog item added from
+/// anywhere still binds to the right worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectHome {
+    pub name: String,
+    pub directory: PathBuf,
 }
 
 impl Task {
@@ -304,6 +395,10 @@ fn env_nonempty(key: &str) -> Option<String> {
 }
 
 pub const PING_DEDUPE_SECONDS: i64 = 30;
+
+/// How long a task refuses a second kick-off. Long enough to swallow a double
+/// click or a retried board request, short enough not to block a real retry.
+pub const KICK_DEBOUNCE_SECONDS: i64 = 60;
 
 /// Merge heartbeats into worked time: the sum of gaps between consecutive
 /// pings that are close enough to count as continuous work. Isolated pings
@@ -398,7 +493,12 @@ pub fn backup_store(store: &Store) -> Result<String> {
         .unwrap_or(true);
     let mut commit: Vec<&str> = Vec::new();
     if identity_missing {
-        commit.extend(["-c", "user.name=aw backup", "-c", "user.email=aw-backup@localhost"]);
+        commit.extend([
+            "-c",
+            "user.name=aw backup",
+            "-c",
+            "user.email=aw-backup@localhost",
+        ]);
     }
     let message = format!("backup {stamp}");
     commit.extend(["commit", "-q", "-m", &message]);
@@ -682,8 +782,8 @@ impl Store {
         if !path.exists() {
             return Ok(Vec::new());
         }
-        let contents =
-            fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
+        let contents = fs::read_to_string(&path)
+            .with_context(|| format!("could not read {}", path.display()))?;
         Ok(contents
             .lines()
             .filter_map(|line| line.trim().parse::<i64>().ok())
@@ -750,8 +850,50 @@ impl Store {
         Ok(self
             .list()?
             .into_iter()
-            .filter(|task| task.state != State::Done && task.directory == directory)
+            .filter(|task| task.state.is_active() && task.directory == directory)
             .collect())
+    }
+
+    /// Where each project is usually worked on: the directory most of its
+    /// tasks used, preferring one that still exists on disk (a moved or
+    /// deleted worktree should not become the home a new item binds to).
+    pub fn project_homes(&self) -> Result<Vec<ProjectHome>> {
+        Ok(project_homes(&self.list()?))
+    }
+
+    /// Delete a queued task outright. Anything that has been worked on carries
+    /// cues, heartbeats, and conversation history worth keeping, so only
+    /// backlog items may be thrown away — the rest get `aw done`.
+    pub fn remove_backlog(&self, id: &str) -> Result<()> {
+        self.with_exclusive_lock(|| {
+            let task = self.load(id)?;
+            if task.state != State::Backlog {
+                bail!("only backlog items can be removed; finish {id} with `aw done` instead");
+            }
+            // Moving a task back to backlog must not launder it into something
+            // deletable: heartbeats, work-log bullets, and conversations are
+            // history, and history is never thrown away by a button.
+            if !task.sessions.is_empty() || !task.details.is_empty() || task.kickoff.is_some() {
+                bail!(
+                    "only untouched backlog items can be removed; {id} has work history — \
+                     finish it with `aw done` instead"
+                );
+            }
+            let path = self.task_path(id)?;
+            fs::remove_file(&path)
+                .with_context(|| format!("could not delete {}", path.display()))?;
+            let heartbeats = self.heartbeat_path(id)?;
+            if heartbeats.exists() {
+                fs::remove_file(&heartbeats)
+                    .with_context(|| format!("could not delete {}", heartbeats.display()))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Where detached agent runs append their output.
+    fn runs_dir(&self) -> PathBuf {
+        self.root.join("runs")
     }
 }
 
@@ -768,6 +910,620 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         .map_err(|error| error.error)
         .with_context(|| format!("could not replace {}", path.display()))?;
     Ok(())
+}
+
+/// Everything `aw add` and the board's add form need to queue an item.
+#[derive(Debug, Clone, Default)]
+pub struct AddRequest {
+    pub id: Option<String>,
+    pub title: String,
+    pub project: Option<String>,
+    pub dir: Option<String>,
+    pub summary: Option<String>,
+    pub next: Option<String>,
+}
+
+/// Queue a task without starting work on it. Shared by `aw add` and `POST /add`
+/// so the board and the CLI resolve directories the same way.
+pub fn add_backlog(store: &Store, request: AddRequest, current_dir: &Path) -> Result<Task> {
+    let title = request.title.trim().to_owned();
+    if title.is_empty() {
+        bail!("a backlog item needs a title");
+    }
+    let home = resolve_backlog_home(store, request.project, request.dir, current_dir)?;
+    let summary = request.summary.unwrap_or_default();
+    let next = request.next.unwrap_or_default();
+    store.create(request.id, |id| Task {
+        id,
+        project: home.name,
+        title,
+        state: State::Backlog,
+        summary,
+        next,
+        ask: String::new(),
+        details: Vec::new(),
+        updated_at: Utc::now(),
+        directory: home.directory,
+        // A queued item has not been touched yet: branch and dirty state are
+        // captured when the agent that picks it up runs `aw update`.
+        branch: None,
+        dirty: None,
+        agent: None,
+        session_id: None,
+        sessions: Vec::new(),
+        kickoff: None,
+    })
+}
+
+/// Decide where a queued item will be worked on: an explicit `--dir` wins, then
+/// the project's usual home, then the current worktree. The directory is not
+/// checked here — a backlog item may name a worktree that does not exist yet;
+/// `aw kick` is where it has to be real.
+fn resolve_backlog_home(
+    store: &Store,
+    project: Option<String>,
+    dir: Option<String>,
+    current_dir: &Path,
+) -> Result<ProjectHome> {
+    let project = project
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let dir = dir
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+
+    if let Some(dir) = dir {
+        let directory = expand_home(&dir);
+        let name = project.unwrap_or_else(|| {
+            directory
+                .file_name()
+                .and_then(OsStr::to_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("work")
+                .to_owned()
+        });
+        return Ok(ProjectHome {
+            name: store.canonical_project_name(name)?,
+            directory,
+        });
+    }
+
+    if let Some(project) = project {
+        if let Some(home) = store
+            .project_homes()?
+            .into_iter()
+            .find(|home| home.name.eq_ignore_ascii_case(&project))
+        {
+            return Ok(home);
+        }
+        return Ok(ProjectHome {
+            name: store.canonical_project_name(project)?,
+            directory: WorkContext::detect(current_dir).directory,
+        });
+    }
+
+    let context = WorkContext::detect(current_dir);
+    Ok(ProjectHome {
+        name: store.canonical_project_name(context.project)?,
+        directory: context.directory,
+    })
+}
+
+/// Expand a leading `~`, which a shell would have expanded had the path not
+/// arrived through a JSON body or a quoted flag.
+fn expand_home(value: &str) -> PathBuf {
+    let Some(rest) = value.strip_prefix('~') else {
+        return PathBuf::from(value);
+    };
+    let Some(user_dirs) = UserDirs::new() else {
+        return PathBuf::from(value);
+    };
+    let home = user_dirs.home_dir();
+    match rest.strip_prefix('/') {
+        Some(rest) => home.join(rest),
+        None if rest.is_empty() => home.to_path_buf(),
+        // `~other/...` names another user's home, which we cannot resolve.
+        None => PathBuf::from(value),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct KickOptions {
+    pub agent: KickAgent,
+    pub worktree: bool,
+    /// Show the command and prompt instead of launching anything.
+    pub print: bool,
+    /// Extra arguments for the agent's own CLI.
+    pub extra: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct KickResult {
+    /// The task after the kick-off; unchanged when `print` was requested.
+    pub task: Task,
+    pub agent: KickAgent,
+    pub handle: Option<String>,
+    /// The conversation the launch actually created, once it could be
+    /// resolved; `aw resume` needs it.
+    pub session_id: Option<String>,
+    pub log: Option<PathBuf>,
+    /// The shell-quoted command, filled in only for a dry run.
+    pub command: Option<String>,
+    pub prompt: String,
+}
+
+impl KickResult {
+    /// How to follow the conversation that was just started.
+    pub fn follow(&self) -> Option<String> {
+        match (self.agent, &self.handle, &self.session_id) {
+            (KickAgent::Claude, Some(handle), _) => Some(format!("claude attach {handle}")),
+            // A codex pid is gone once the run ends; the thread id outlives it.
+            (KickAgent::Codex, _, Some(thread_id)) => Some(format!("codex resume {thread_id}")),
+            _ => None,
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        if let Some(command) = &self.command {
+            return format!("{command}\n\n{}", self.prompt);
+        }
+        let mut line = format!("Kicked off {} with {}", self.task.id, self.agent);
+        match (self.agent, &self.handle) {
+            (KickAgent::Claude, Some(handle)) => {
+                line.push_str(&format!(
+                    " (bg {handle}) — follow with: claude attach {handle}"
+                ));
+            }
+            (KickAgent::Codex, Some(pid)) => {
+                line.push_str(&format!(" (pid {pid})"));
+                match (&self.session_id, &self.log) {
+                    (Some(thread_id), Some(log)) => line.push_str(&format!(
+                        " — follow with: codex resume {thread_id} (log: {})",
+                        log.display()
+                    )),
+                    (Some(thread_id), None) => {
+                        line.push_str(&format!(" — follow with: codex resume {thread_id}"));
+                    }
+                    (None, Some(log)) => line.push_str(&format!(" — log: {}", log.display())),
+                    (None, None) => {}
+                }
+            }
+            _ => {}
+        }
+        if self.session_id.is_none() {
+            line.push_str(
+                "\nsession id not resolved yet; `aw resume` will work once the \
+                 session has written the task",
+            );
+        }
+        line
+    }
+}
+
+/// Launch an agent on a task and move it to working. Shared by `aw kick` and
+/// `POST /kick`; the caller decides how to render the result.
+pub fn kick(store: &Store, id: &str, options: KickOptions) -> Result<KickResult> {
+    if options.worktree && options.agent == KickAgent::Codex {
+        bail!("codex has no worktree flag; create the worktree first and use --dir");
+    }
+    let task = store.load(id)?;
+    if task.state == State::Done {
+        bail!(
+            "task {} is done; reopen it with `aw update {} --state working` before kicking off an agent",
+            task.id,
+            task.id
+        );
+    }
+    if !task.directory.is_dir() {
+        bail!(
+            "task {} points at {}, which does not exist; re-add it with --dir or create the directory first",
+            task.id,
+            task.directory.display()
+        );
+    }
+    // A double-click on the board's kick button, or a retried request, would
+    // otherwise start (and bill) a second agent on the same task. A dry run
+    // launches nothing, so it is never debounced.
+    if !options.print
+        && let Some(kickoff) = &task.kickoff
+    {
+        let seconds = (Utc::now() - kickoff.at).num_seconds();
+        if (0..KICK_DEBOUNCE_SECONDS).contains(&seconds) {
+            bail!(
+                "task {} was kicked off {seconds}s ago (handle {}); attach to it or wait a minute before kicking again",
+                task.id,
+                kickoff.handle.as_deref().unwrap_or("unknown")
+            );
+        }
+    }
+
+    let prompt = kickoff_prompt(&task);
+    match options.agent {
+        KickAgent::Claude => kick_claude(store, task, prompt, options),
+        KickAgent::Codex => kick_codex(store, task, prompt, options),
+    }
+}
+
+fn kick_claude(
+    store: &Store,
+    task: Task,
+    prompt: String,
+    options: KickOptions,
+) -> Result<KickResult> {
+    // `claude --bg` hands the session to a daemon, which does NOT inherit this
+    // process's environment — without pinning AW_HOME the kicked agent would
+    // write into the default store and clobber somebody else's task.
+    let settings = serde_json::json!({
+        "env": { "AW_HOME": absolute_store_root(store).display().to_string() }
+    })
+    .to_string();
+    let mut argv = vec![
+        "claude".to_owned(),
+        "--bg".to_owned(),
+        "--settings".to_owned(),
+        settings,
+    ];
+    if options.worktree {
+        argv.push("--worktree".to_owned());
+        argv.push(format!("aw-{}", task.id.to_lowercase()));
+    }
+    argv.extend(options.extra.iter().cloned());
+    argv.push(prompt.clone());
+
+    if options.print {
+        return Ok(KickResult {
+            task,
+            agent: KickAgent::Claude,
+            handle: None,
+            session_id: None,
+            log: None,
+            command: Some(shell_command(&argv)),
+            prompt,
+        });
+    }
+
+    let output = ProcessCommand::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(&task.directory)
+        .env("AW_AGENT", "claude")
+        .output()
+        .with_context(|| format!("could not run {}; is it on PATH?", argv[0]))?;
+    if !output.status.success() {
+        bail!(
+            "claude --bg failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let Some(handle) = claude_handle(&stdout) else {
+        bail!(
+            "claude --bg did not print a session id; its output was:\n{}",
+            stdout.trim()
+        );
+    };
+    // The daemon picks its own session id, so the only way to record the
+    // conversation is to ask it which one the handle belongs to.
+    let session_id = claude_session_id(&handle);
+
+    let kickoff = Kickoff {
+        agent: KickAgent::Claude.to_string(),
+        at: Utc::now(),
+        handle: Some(handle.clone()),
+        log: None,
+    };
+    let task = start_kicked_task(
+        store,
+        &task.id,
+        kickoff,
+        AgentSession {
+            agent: Some(KickAgent::Claude.to_string()),
+            session_id: session_id.clone(),
+        },
+    )?;
+    Ok(KickResult {
+        task,
+        agent: KickAgent::Claude,
+        handle: Some(handle),
+        session_id,
+        log: None,
+        command: None,
+        prompt,
+    })
+}
+
+/// The store a kicked agent must write to. It runs in another directory (and,
+/// for claude, under a daemon), so a relative AW_HOME would resolve elsewhere.
+fn absolute_store_root(store: &Store) -> PathBuf {
+    std::path::absolute(store.root()).unwrap_or_else(|_| store.root().to_path_buf())
+}
+
+/// The short session id inside `claude --bg` output. That output is a coloured
+/// multi-line hint block, so the id has to be picked out of it: after the
+/// escape sequences are gone it is the first 8-hex-character word.
+fn claude_handle(stdout: &str) -> Option<String> {
+    strip_ansi(stdout)
+        .split_whitespace()
+        .find(|token| {
+            token.len() == 8
+                && token
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .map(str::to_owned)
+}
+
+/// Drop ANSI escape sequences so output meant for a terminal can be read as
+/// plain text.
+fn strip_ansi(value: &str) -> String {
+    let mut plain = String::with_capacity(value.len());
+    let mut characters = value.chars();
+    while let Some(character) = characters.next() {
+        if character != '\u{1b}' {
+            plain.push(character);
+            continue;
+        }
+        // A control sequence runs until its final byte; any other escape is
+        // two characters and is dropped whole.
+        if characters.next() == Some('[') {
+            for byte in characters.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&byte) {
+                    break;
+                }
+            }
+        }
+    }
+    plain
+}
+
+/// Ask the claude daemon which conversation a background session belongs to.
+/// It may register a moment after `--bg` returns, so give it a few tries; not
+/// finding it is survivable (the agent's own `aw update` records the session).
+fn claude_session_id(handle: &str) -> Option<String> {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(500));
+        }
+        let output = ProcessCommand::new("claude")
+            .args(["agents", "--json"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            continue;
+        }
+        let listing = String::from_utf8_lossy(&output.stdout);
+        if let Some(session_id) = find_session_id(&listing, handle) {
+            return Some(session_id);
+        }
+    }
+    None
+}
+
+/// Wait for codex to announce its thread id in the run log. It arrives on the
+/// first line of `--json` output, but only once the agent has actually started;
+/// missing it is survivable, the run just cannot be resumed by ID.
+fn codex_thread_id(log_path: &Path) -> Option<String> {
+    for attempt in 0..10 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(500));
+        }
+        if let Ok(log_text) = fs::read_to_string(log_path)
+            && let Some(thread_id) = find_codex_thread_id(&log_text)
+        {
+            return Some(thread_id);
+        }
+    }
+    None
+}
+
+/// The thread id in a `codex exec --json` log. Lines that are not JSON (codex
+/// prints a plain "Reading additional input from stdin..." banner) are skipped.
+pub fn find_codex_thread_id(log_text: &str) -> Option<String> {
+    log_text.lines().find_map(|line| {
+        let event: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        if event.get("type").and_then(serde_json::Value::as_str) != Some("thread.started") {
+            return None;
+        }
+        event
+            .get("thread_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|thread_id| !thread_id.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn find_session_id(json: &str, handle: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let sessions = value
+        .as_array()
+        .or_else(|| value.get("agents").and_then(serde_json::Value::as_array))?;
+    sessions
+        .iter()
+        .find(|session| session.get("id").and_then(serde_json::Value::as_str) == Some(handle))
+        .and_then(|session| session.get("sessionId").and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+}
+
+fn kick_codex(
+    store: &Store,
+    task: Task,
+    prompt: String,
+    options: KickOptions,
+) -> Result<KickResult> {
+    let mut argv = vec![
+        "codex".to_owned(),
+        "exec".to_owned(),
+        "--json".to_owned(),
+        "-C".to_owned(),
+        task.directory.display().to_string(),
+        "-s".to_owned(),
+        "workspace-write".to_owned(),
+        "--skip-git-repo-check".to_owned(),
+        // `workspace-write` only permits writes under `-C`, and the store is
+        // somewhere else entirely — without this the kicked agent cannot even
+        // take the store lock, so its `aw update`/`aw done` all fail.
+        "--add-dir".to_owned(),
+        absolute_store_root(store).display().to_string(),
+    ];
+    argv.extend(options.extra.iter().cloned());
+    argv.push(prompt.clone());
+
+    if options.print {
+        return Ok(KickResult {
+            task,
+            agent: KickAgent::Codex,
+            handle: None,
+            session_id: None,
+            log: None,
+            command: Some(shell_command(&argv)),
+            prompt,
+        });
+    }
+
+    // Codex has no background mode of its own, so it is detached into its own
+    // process group with its output appended to a run log; killing the shell
+    // that ran `aw kick` must not kill the agent.
+    let runs_dir = store.runs_dir();
+    fs::create_dir_all(&runs_dir)
+        .with_context(|| format!("could not create {}", runs_dir.display()))?;
+    let log_path = runs_dir.join(format!(
+        "{}-{}.log",
+        task.id,
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    // A run log carries whatever the agent prints, so it is created fresh and
+    // readable only by its owner: create_new refuses to follow a symlink or
+    // append to a file somebody else planted, and the kick debounce makes a
+    // same-second, same-task name collision impossible.
+    let mut log_options = OpenOptions::new();
+    log_options.create_new(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_options.mode(0o600);
+    }
+    let log = log_options
+        .open(&log_path)
+        .with_context(|| format!("could not open {}", log_path.display()))?;
+    let errors = log.try_clone().context("could not duplicate the run log")?;
+
+    let mut command = ProcessCommand::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .current_dir(&task.directory)
+        .env("AW_AGENT", "codex")
+        // Pin the store the same way the claude path does, so a kicked agent
+        // can never write into a different one than the kick came from.
+        .env("AW_HOME", absolute_store_root(store))
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(errors));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("could not run {}; is it on PATH?", argv[0]))?;
+    let handle = Some(child.id().to_string());
+    // `aw serve` outlives the agent it launched, so somebody has to reap the
+    // child; this thread parks on wait() and ends when the agent does.
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+
+    let kickoff = Kickoff {
+        agent: KickAgent::Codex.to_string(),
+        at: Utc::now(),
+        handle: handle.clone(),
+        log: Some(log_path.clone()),
+    };
+    // The pid dies with the run; the thread id is what `codex resume` takes, and
+    // codex only ever announces it on the first line of its own output.
+    let session_id = codex_thread_id(&log_path);
+    let task = start_kicked_task(
+        store,
+        &task.id,
+        kickoff,
+        AgentSession {
+            agent: Some(KickAgent::Codex.to_string()),
+            session_id: session_id.clone(),
+        },
+    )?;
+    Ok(KickResult {
+        task,
+        agent: KickAgent::Codex,
+        handle,
+        session_id,
+        log: Some(log_path),
+        command: None,
+        prompt,
+    })
+}
+
+/// Flip a kicked task to working and remember who was launched on it.
+fn start_kicked_task(
+    store: &Store,
+    id: &str,
+    kickoff: Kickoff,
+    session: AgentSession,
+) -> Result<Task> {
+    let task = store.edit(id, |task| {
+        task.state = State::Working;
+        task.updated_at = Utc::now();
+        task.record_session(session);
+        task.kickoff = Some(kickoff);
+        Ok(())
+    })?;
+    let _ = store.record_ping(id, Utc::now().timestamp());
+    Ok(task)
+}
+
+/// The briefing a kicked-off agent wakes up with. It has to make the task ID
+/// impossible to miss: the whole point is that the new conversation writes to
+/// this task instead of opening another one.
+pub fn kickoff_prompt(task: &Task) -> String {
+    let mut prompt = format!(
+        "你正在接手 aw 待辦任務 {}（專案 {}）：{}\n",
+        task.id, task.project, task.title
+    );
+    if !task.summary.is_empty() {
+        prompt.push_str(&format!("說明：{}\n", task.summary));
+    }
+    if !task.next.is_empty() {
+        prompt.push_str(&format!("建議的第一步：{}\n", task.next));
+    }
+    prompt.push_str(&format!(
+        "\n規則：\n\
+         1. 這個對話對應的 aw 任務就是 {id}，不要用 aw start 另開任務。開始工作前先執行\n   \
+         `aw update {id} --summary \"<你打算怎麼做>\" --next \"<第一步>\"`，讓任務綁到你目前的工作目錄。\n\
+         2. 每完成一段有意義的工作就 `aw update {id} --summary ... --next ...`，具體成果加 `--detail`。\n\
+         3. 需要使用者決定時用 `aw update {id} --state waiting --ask \"<在等什麼決定>\"`；\n   \
+         全部做完用 `aw done {id} --summary \"<結果>\"`。",
+        id = task.id
+    ));
+    prompt
+}
+
+/// Render an argv as one line a shell would run unchanged, so `--print` output
+/// can be pasted or eyeballed.
+fn shell_command(argv: &[String]) -> String {
+    argv.iter()
+        .map(|argument| shell_quote(argument))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shell_quote(value: &str) -> String {
+    let safe = !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/' | b'=' | b':')
+        });
+    if safe {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', r"'\''"))
+    }
 }
 
 pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> Result<String> {
@@ -804,12 +1560,54 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                     agent: None,
                     session_id: None,
                     sessions: Vec::new(),
+                    kickoff: None,
                 };
                 task.record_session(session);
                 task
             })?;
             let _ = store.record_ping(&task.id, Utc::now().timestamp());
             Ok(format!("Started {}", task.id))
+        }
+        Command::Add {
+            id,
+            title,
+            project,
+            dir,
+            summary,
+            next,
+        } => {
+            let task = add_backlog(
+                store,
+                AddRequest {
+                    id,
+                    title,
+                    project,
+                    dir,
+                    summary,
+                    next,
+                },
+                current_dir,
+            )?;
+            Ok(format!("Added {} to backlog", task.id))
+        }
+        Command::Kick {
+            id,
+            agent,
+            worktree,
+            print,
+            extra,
+        } => {
+            let result = kick(
+                store,
+                &id,
+                KickOptions {
+                    agent,
+                    worktree,
+                    print,
+                    extra,
+                },
+            )?;
+            Ok(result.describe())
         }
         Command::Update {
             id,
@@ -859,7 +1657,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
             let candidate = store
                 .list()?
                 .into_iter()
-                .filter(|task| task.state != State::Done)
+                .filter(|task| task.state.is_active())
                 .filter(|task| {
                     task.sessions
                         .iter()
@@ -1005,7 +1803,10 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 format!("task {} has no recorded agent; nothing to resume", task.id)
             })?;
             let session_id = task.session_id.as_deref().with_context(|| {
-                format!("task {} has no recorded session ID; nothing to resume", task.id)
+                format!(
+                    "task {} has no recorded session ID; nothing to resume",
+                    task.id
+                )
             })?;
             let argv = resume_argv(agent, session_id)?;
 
@@ -1028,7 +1829,11 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 argv.join(" ")
             ))
         }
-        Command::Done { id, summary, detail } => {
+        Command::Done {
+            id,
+            summary,
+            detail,
+        } => {
             store.edit(&id, |task| {
                 task.state = State::Done;
                 if let Some(summary) = summary {
@@ -1046,9 +1851,21 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
             let tasks = store
                 .list()?
                 .into_iter()
-                .filter(|task| all || task.state != State::Done)
+                .filter(|task| all || task.state.is_active())
                 .collect::<Vec<_>>();
             Ok(render_tasks(&tasks, all))
+        }
+        Command::Backlog => {
+            let tasks = store
+                .list()?
+                .into_iter()
+                .filter(|task| task.state == State::Backlog)
+                .collect::<Vec<_>>();
+            Ok(render_backlog(&tasks))
+        }
+        Command::Remove { id } => {
+            store.remove_backlog(&id)?;
+            Ok(format!("Removed {id}"))
         }
         Command::Current { id_only } => {
             let context = WorkContext::detect(current_dir);
@@ -1110,6 +1927,104 @@ pub fn render_tasks(tasks: &[Task], all: bool) -> String {
     output.trim_end().to_owned()
 }
 
+/// The queue, grouped by project. Backlog items have no branch or agent yet, so
+/// the useful line is where the work will happen.
+/// Group tasks by project, case-insensitively, keeping the order in which
+/// projects first appear (tasks arrive newest first, so the most recently
+/// touched project leads) and the spelling of that first task.
+pub fn group_by_project<'a>(
+    tasks: impl IntoIterator<Item = &'a Task>,
+) -> Vec<(&'a str, Vec<&'a Task>)> {
+    let mut groups: Vec<(&str, Vec<&Task>)> = Vec::new();
+    for task in tasks {
+        match groups
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&task.project))
+        {
+            Some((_, list)) => list.push(task),
+            None => groups.push((&task.project, vec![task])),
+        }
+    }
+    groups
+}
+
+/// The directory each project usually lives in: the one used by the most
+/// tasks among directories that still exist (ties go to the most recently
+/// updated). Projects whose directories have all vanished are still listed so
+/// the picker never loses a name; `aw kick` reports the missing path instead.
+pub fn project_homes(tasks: &[Task]) -> Vec<ProjectHome> {
+    struct Candidate<'a> {
+        directory: &'a Path,
+        exists: bool,
+        tasks: usize,
+        updated_at: DateTime<Utc>,
+    }
+
+    let mut homes = Vec::new();
+    for (name, list) in group_by_project(tasks) {
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for task in list {
+            match candidates
+                .iter_mut()
+                .find(|candidate| candidate.directory == task.directory)
+            {
+                Some(candidate) => {
+                    candidate.tasks += 1;
+                    candidate.updated_at = candidate.updated_at.max(task.updated_at);
+                }
+                None => candidates.push(Candidate {
+                    directory: &task.directory,
+                    exists: task.directory.is_dir(),
+                    tasks: 1,
+                    updated_at: task.updated_at,
+                }),
+            }
+        }
+        candidates.sort_by(|left, right| {
+            right
+                .exists
+                .cmp(&left.exists)
+                .then(right.tasks.cmp(&left.tasks))
+                .then(right.updated_at.cmp(&left.updated_at))
+        });
+        if let Some(home) = candidates.first() {
+            homes.push(ProjectHome {
+                name: name.to_owned(),
+                directory: home.directory.to_path_buf(),
+            });
+        }
+    }
+    homes.sort_by_key(|home| home.name.to_lowercase());
+    homes
+}
+
+pub fn render_backlog(tasks: &[Task]) -> String {
+    if tasks.is_empty() {
+        return "BACKLOG\n\nNothing queued. Add one with `aw add --title ...`.".to_owned();
+    }
+
+    let mut output = "BACKLOG\n".to_owned();
+    for (project, list) in group_by_project(tasks) {
+        output.push_str(&format!("\n{project} ({})\n", list.len()));
+        for task in list {
+            output.push_str(&format!(
+                "  {} {}  {}  · {}\n",
+                task.state.marker(),
+                task.id,
+                task.title,
+                task.directory.display()
+            ));
+            if !task.summary.is_empty() {
+                output.push_str(&format!("      {}\n", task.summary));
+            }
+            if !task.next.is_empty() {
+                output.push_str(&format!("      → {}\n", task.next));
+            }
+        }
+    }
+    output.trim_end().to_owned()
+}
+
 fn validate_task_id(id: &str) -> Result<()> {
     let valid = !id.is_empty()
         && !id.starts_with('.')
@@ -1151,6 +2066,7 @@ mod tests {
                 session_id: "abc-123".to_owned(),
                 last_seen: Utc::now(),
             }],
+            kickoff: None,
         };
 
         store.save(&task).unwrap();
@@ -1178,6 +2094,7 @@ mod tests {
         assert_eq!(task.session_id, None);
         assert!(task.sessions.is_empty());
         assert!(task.ask.is_empty());
+        assert_eq!(task.kickoff, None);
     }
 
     #[test]
@@ -1200,6 +2117,7 @@ mod tests {
             agent: None,
             session_id: None,
             sessions: Vec::new(),
+            kickoff: None,
         };
         store.save(&task).unwrap();
 
@@ -1228,8 +2146,16 @@ mod tests {
         let store = Store::new(directory.path());
 
         assert!(store.record_ping("AW-0001", 1000).unwrap());
-        assert!(!store.record_ping("AW-0001", 1000 + PING_DEDUPE_SECONDS - 1).unwrap());
-        assert!(store.record_ping("AW-0001", 1000 + PING_DEDUPE_SECONDS).unwrap());
+        assert!(
+            !store
+                .record_ping("AW-0001", 1000 + PING_DEDUPE_SECONDS - 1)
+                .unwrap()
+        );
+        assert!(
+            store
+                .record_ping("AW-0001", 1000 + PING_DEDUPE_SECONDS)
+                .unwrap()
+        );
 
         assert_eq!(store.pings("AW-0001").unwrap(), vec![1000, 1030]);
     }
@@ -1280,6 +2206,7 @@ mod tests {
             agent: None,
             session_id: None,
             sessions: Vec::new(),
+            kickoff: None,
         };
 
         task.record_session(AgentSession {
@@ -1344,6 +2271,7 @@ mod tests {
             agent: Some("claude".to_owned()),
             session_id: None,
             sessions: Vec::new(),
+            kickoff: None,
         };
 
         let output = render_tasks(&[task], false);
@@ -1352,5 +2280,441 @@ mod tests {
         assert!(output.contains("→ Run invoice specs"));
         assert!(output.contains("(via claude)"));
         assert!(output.contains("⚑ Decide: A or B?"));
+    }
+
+    fn queued(id: &str, project: &str, directory: &Path) -> Task {
+        Task {
+            id: id.to_owned(),
+            project: project.to_owned(),
+            title: "試試看".to_owned(),
+            state: State::Backlog,
+            summary: String::new(),
+            next: String::new(),
+            ask: String::new(),
+            details: Vec::new(),
+            updated_at: Utc::now(),
+            directory: directory.to_path_buf(),
+            branch: None,
+            dirty: None,
+            agent: None,
+            session_id: None,
+            sessions: Vec::new(),
+            kickoff: None,
+        }
+    }
+
+    #[test]
+    fn only_working_waiting_and_review_count_as_active() {
+        assert!(State::Working.is_active());
+        assert!(State::Waiting.is_active());
+        assert!(State::Review.is_active());
+        assert!(!State::Backlog.is_active());
+        assert!(!State::Done.is_active());
+    }
+
+    #[test]
+    fn claude_handle_is_picked_out_of_the_coloured_hint_block() {
+        // Captured from claude 2.1.251: the short id is buried in a coloured
+        // block, and the last line is a hint, not the id.
+        let output = "\u{1b}[2m  Session started in the background\u{1b}[22m\n\n\
+             \u{1b}[2m  claude attach 97405bf3      follow this session\u{1b}[22m\n\
+             \u{1b}[2m  claude stop 97405bf3      stop this session\u{1b}[22m\n";
+
+        assert_eq!(claude_handle(output).unwrap(), "97405bf3");
+        assert_eq!(claude_handle("97405bf3\n").unwrap(), "97405bf3");
+        assert_eq!(claude_handle("no session here\n"), None);
+        assert_eq!(strip_ansi("\u{1b}[2mplain\u{1b}[22m"), "plain");
+    }
+
+    #[test]
+    fn find_session_id_matches_the_short_handle() {
+        let listing = r#"[
+            {"id":"11111111","state":"done","cwd":"/tmp/other",
+             "sessionId":"11111111-0000-0000-0000-000000000000","name":"other"},
+            {"id":"97405bf3","state":"done","cwd":"/tmp/demo",
+             "sessionId":"97405bf3-c460-4d4c-8d69-e985795c73ba","name":"試試看"}
+        ]"#;
+
+        assert_eq!(
+            find_session_id(listing, "97405bf3").unwrap(),
+            "97405bf3-c460-4d4c-8d69-e985795c73ba"
+        );
+        assert_eq!(find_session_id(listing, "deadbeef"), None);
+        assert_eq!(find_session_id("not json", "97405bf3"), None);
+    }
+
+    #[test]
+    fn kickoff_prompt_names_the_task_and_skips_empty_cues() {
+        let mut task = queued("AW-0031", "ClinicBase", Path::new("/tmp/clinicbase"));
+        let bare = kickoff_prompt(&task);
+
+        assert!(bare.contains("AW-0031"), "{bare}");
+        assert!(bare.contains("ClinicBase"), "{bare}");
+        assert!(bare.contains("試試看"), "{bare}");
+        assert!(!bare.contains("說明："), "{bare}");
+        assert!(!bare.contains("建議的第一步："), "{bare}");
+        assert!(bare.contains("aw update AW-0031"), "{bare}");
+        assert!(bare.contains("不要用 aw start 另開任務"), "{bare}");
+
+        task.summary = "發票會少一元".to_owned();
+        task.next = "先跑 invoice specs".to_owned();
+        let full = kickoff_prompt(&task);
+
+        assert!(full.contains("說明：發票會少一元"), "{full}");
+        assert!(full.contains("建議的第一步：先跑 invoice specs"), "{full}");
+    }
+
+    #[test]
+    fn project_homes_pick_the_most_used_directory_that_still_exists() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let workspaces = tempdir().unwrap();
+        let live = workspaces.path().join("live");
+        let gone = workspaces.path().join("gone");
+        fs::create_dir_all(&live).unwrap();
+
+        // The vanished directory holds more tasks, but a home that is not on
+        // disk is useless to `aw kick`.
+        store.save(&queued("AW-0001", "Alpha", &gone)).unwrap();
+        store.save(&queued("AW-0002", "alpha", &gone)).unwrap();
+        store.save(&queued("AW-0003", "Alpha", &live)).unwrap();
+        store
+            .save(&queued("AW-0004", "Beta", workspaces.path()))
+            .unwrap();
+
+        let homes = store.project_homes().unwrap();
+
+        assert_eq!(homes.len(), 2);
+        assert_eq!(homes[0].name, "Alpha");
+        assert_eq!(homes[0].directory, live);
+        assert_eq!(homes[1].name, "Beta");
+    }
+
+    #[test]
+    fn add_backlog_binds_a_new_item_to_the_project_home() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let workspaces = tempdir().unwrap();
+        let alpha = workspaces.path().join("alpha");
+        fs::create_dir_all(&alpha).unwrap();
+        store.save(&queued("AW-0001", "Alpha", &alpha)).unwrap();
+
+        let task = add_backlog(
+            &store,
+            AddRequest {
+                title: "  發票四捨五入  ".to_owned(),
+                project: Some("alpha".to_owned()),
+                ..AddRequest::default()
+            },
+            workspaces.path(),
+        )
+        .unwrap();
+
+        assert_eq!(task.state, State::Backlog);
+        assert_eq!(task.project, "Alpha");
+        assert_eq!(task.directory, alpha);
+        assert_eq!(task.title, "發票四捨五入");
+
+        let missing_title = add_backlog(
+            &store,
+            AddRequest {
+                title: "   ".to_owned(),
+                ..AddRequest::default()
+            },
+            workspaces.path(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(missing_title.contains("needs a title"), "{missing_title}");
+    }
+
+    #[test]
+    fn kick_prints_the_launch_command_without_touching_the_task() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let workspace = tempdir().unwrap();
+        store
+            .save(&queued("AW-0031", "ClinicBase", workspace.path()))
+            .unwrap();
+
+        let result = kick(
+            &store,
+            "AW-0031",
+            KickOptions {
+                worktree: true,
+                print: true,
+                extra: vec!["--model".to_owned(), "opus".to_owned()],
+                ..KickOptions::default()
+            },
+        )
+        .unwrap();
+
+        let command = result.command.clone().unwrap();
+        assert!(command.starts_with("claude --bg --settings"), "{command}");
+        // `claude --bg` ignores --session-id, so asking for one only produced a
+        // session id that pointed at no conversation.
+        assert!(!command.contains("--session-id"), "{command}");
+        // The daemon does not inherit our environment: the store has to travel
+        // with the launch or the agent writes into the wrong one.
+        assert!(command.contains("AW_HOME"), "{command}");
+        assert!(
+            command.contains(&directory.path().display().to_string()),
+            "{command}"
+        );
+        assert!(command.contains("--worktree aw-aw-0031"), "{command}");
+        assert!(command.contains("--model opus"), "{command}");
+        assert!(result.prompt.contains("AW-0031"));
+        assert_eq!(store.load("AW-0031").unwrap().state, State::Backlog);
+
+        let codex = kick(
+            &store,
+            "AW-0031",
+            KickOptions {
+                agent: KickAgent::Codex,
+                print: true,
+                ..KickOptions::default()
+            },
+        )
+        .unwrap();
+        let command = codex.command.unwrap();
+        assert!(command.contains("codex exec --json -C"), "{command}");
+        assert!(command.contains("-s workspace-write"), "{command}");
+        // workspace-write sandboxes writes to -C, so the store has to be opened
+        // explicitly or the agent cannot run `aw update` at all.
+        assert!(
+            command.contains(&format!("--add-dir {}", directory.path().display())),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn codex_thread_id_is_read_from_the_run_log() {
+        // Captured from a real `codex exec --json` run, banner line included.
+        let log = "Reading additional input from stdin...\n\
+             {\"type\":\"thread.started\",\"thread_id\":\"01a04b4c-2cf1-75f1-82cd-8081c2ee3615\"}\n\
+             {\"type\":\"turn.started\"}\n\
+             {\"type\":\"turn.completed\"}\n";
+
+        assert_eq!(
+            find_codex_thread_id(log).unwrap(),
+            "01a04b4c-2cf1-75f1-82cd-8081c2ee3615"
+        );
+        assert_eq!(find_codex_thread_id("{\"type\":\"turn.started\"}\n"), None);
+        assert_eq!(find_codex_thread_id("not json at all\n"), None);
+        assert_eq!(find_codex_thread_id(""), None);
+    }
+
+    #[test]
+    fn a_codex_kick_is_followed_by_its_thread_id() {
+        let mut result = KickResult {
+            task: queued("AW-0031", "ClinicBase", Path::new("/tmp/clinicbase")),
+            agent: KickAgent::Codex,
+            handle: Some("12345".to_owned()),
+            session_id: Some("01a04b4c-2cf1-75f1-82cd-8081c2ee3615".to_owned()),
+            log: Some(PathBuf::from("/tmp/aw/runs/AW-0031.log")),
+            command: None,
+            prompt: String::new(),
+        };
+
+        assert_eq!(
+            result.follow().unwrap(),
+            "codex resume 01a04b4c-2cf1-75f1-82cd-8081c2ee3615"
+        );
+        let described = result.describe();
+        assert!(described.contains("with codex (pid 12345)"), "{described}");
+        assert!(
+            described.contains(
+                "follow with: codex resume 01a04b4c-2cf1-75f1-82cd-8081c2ee3615 \
+                 (log: /tmp/aw/runs/AW-0031.log)"
+            ),
+            "{described}"
+        );
+        assert!(!described.contains("not resolved yet"), "{described}");
+
+        // Without the id the run is still usable, just not resumable by ID.
+        result.session_id = None;
+        assert_eq!(result.follow(), None);
+        let described = result.describe();
+        assert!(described.contains("— log: /tmp/aw/runs/"), "{described}");
+        assert!(
+            described.contains("session id not resolved yet"),
+            "{described}"
+        );
+    }
+
+    #[test]
+    fn kick_refuses_impossible_launches() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let workspace = tempdir().unwrap();
+
+        let worktree = kick(
+            &store,
+            "AW-0031",
+            KickOptions {
+                agent: KickAgent::Codex,
+                worktree: true,
+                print: true,
+                ..KickOptions::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            worktree.contains("codex has no worktree flag"),
+            "{worktree}"
+        );
+
+        let mut task = queued("AW-0031", "ClinicBase", workspace.path());
+        task.state = State::Done;
+        store.save(&task).unwrap();
+        let done = kick(&store, "AW-0031", KickOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(done.contains("is done"), "{done}");
+
+        let mut task = queued("AW-0032", "ClinicBase", &workspace.path().join("gone"));
+        task.state = State::Backlog;
+        store.save(&task).unwrap();
+        let missing = kick(&store, "AW-0032", KickOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("does not exist"), "{missing}");
+    }
+
+    #[test]
+    fn kick_refuses_a_second_launch_while_the_first_is_fresh() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let workspace = tempdir().unwrap();
+        let mut task = queued("AW-0031", "ClinicBase", workspace.path());
+        task.state = State::Working;
+        task.kickoff = Some(Kickoff {
+            agent: "claude".to_owned(),
+            at: Utc::now(),
+            handle: Some("97405bf3".to_owned()),
+            log: None,
+        });
+        store.save(&task).unwrap();
+
+        // A real launch is refused: a double-clicked board button must not bill
+        // a second agent.
+        let error = kick(&store, "AW-0031", KickOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("was kicked off"), "{error}");
+        assert!(error.contains("97405bf3"), "{error}");
+
+        // A dry run starts nothing, so it stays available.
+        assert!(
+            kick(
+                &store,
+                "AW-0031",
+                KickOptions {
+                    print: true,
+                    ..KickOptions::default()
+                },
+            )
+            .is_ok()
+        );
+
+        // Once the debounce window has passed, kicking again is allowed.
+        task.kickoff = Some(Kickoff {
+            agent: "claude".to_owned(),
+            at: Utc::now() - chrono::TimeDelta::seconds(KICK_DEBOUNCE_SECONDS + 1),
+            handle: Some("97405bf3".to_owned()),
+            log: None,
+        });
+        store.save(&task).unwrap();
+        let stale = kick(
+            &store,
+            "AW-0031",
+            KickOptions {
+                agent: KickAgent::Codex,
+                print: true,
+                ..KickOptions::default()
+            },
+        );
+        assert!(stale.is_ok());
+    }
+
+    #[test]
+    fn remove_backlog_deletes_a_queued_task_and_spares_the_rest() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        store
+            .save(&queued(
+                "AW-0031",
+                "ClinicBase",
+                Path::new("/tmp/clinicbase"),
+            ))
+            .unwrap();
+        store.record_ping("AW-0031", 1000).unwrap();
+
+        store.remove_backlog("AW-0031").unwrap();
+
+        assert!(!store.contains("AW-0031").unwrap());
+        assert!(store.pings("AW-0031").unwrap().is_empty());
+
+        let mut working = queued("AW-0032", "ClinicBase", Path::new("/tmp/clinicbase"));
+        working.state = State::Working;
+        store.save(&working).unwrap();
+
+        // Shelving a task back to backlog must not make it deletable: a kicked
+        // item and one with work-log bullets both keep history.
+        let mut kicked = queued("AW-0033", "ClinicBase", Path::new("/tmp/clinicbase"));
+        kicked.kickoff = Some(Kickoff {
+            agent: "claude".to_owned(),
+            at: Utc::now(),
+            handle: Some("97405bf3".to_owned()),
+            log: None,
+        });
+        store.save(&kicked).unwrap();
+        let mut worked = queued("AW-0034", "ClinicBase", Path::new("/tmp/clinicbase"));
+        worked.details = vec!["把四捨五入移到總計之後".to_owned()];
+        store.save(&worked).unwrap();
+
+        for id in ["AW-0033", "AW-0034"] {
+            let path = directory.path().join("tasks").join(format!("{id}.json"));
+            let before = fs::read(&path).unwrap();
+            let error = store.remove_backlog(id).unwrap_err().to_string();
+            assert!(
+                error.contains("only untouched backlog items can be removed"),
+                "{error}"
+            );
+            assert!(error.contains("has work history"), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+
+        let error = store.remove_backlog("AW-0032").unwrap_err().to_string();
+
+        assert!(
+            error.contains("only backlog items can be removed"),
+            "{error}"
+        );
+        assert_eq!(store.load("AW-0032").unwrap(), working);
+    }
+
+    #[test]
+    fn render_backlog_groups_by_project_and_says_when_it_is_empty() {
+        let empty = render_backlog(&[]);
+        assert!(empty.contains("Nothing queued"), "{empty}");
+
+        let mut first = queued("AW-0031", "ClinicBase", Path::new("/tmp/clinicbase"));
+        first.next = "先跑 invoice specs".to_owned();
+        let tasks = [
+            first,
+            queued("AW-0032", "clinicbase", Path::new("/tmp/clinicbase")),
+            queued("AW-0033", "Landtop", Path::new("/tmp/landtop")),
+        ];
+
+        let output = render_backlog(&tasks);
+
+        assert!(output.contains("ClinicBase (2)"), "{output}");
+        assert!(output.contains("Landtop (1)"), "{output}");
+        assert_eq!(output.matches("ClinicBase").count(), 1, "{output}");
+        assert!(output.contains("○ AW-0031"), "{output}");
+        assert!(output.contains("· /tmp/clinicbase"), "{output}");
+        assert!(output.contains("→ 先跑 invoice specs"), "{output}");
     }
 }

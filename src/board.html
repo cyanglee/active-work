@@ -12,6 +12,7 @@
   :root {
     color-scheme: light dark;
     --bg:#faf8f3; --card:#fffefa; --text:#211d16; --muted:#847c6e; --border:#e7e1d3;
+    --backlog:#5c6d8c;
     --working:#237a4b; --waiting:#b3610a; --review:#7440d6; --done:#a49c8c;
     --accent:#1c4fd8; --error:#c22a1e; --accent-soft:#eef3ff;
     --display:"Source Serif 4","Noto Serif TC","Songti TC",serif;
@@ -20,6 +21,7 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --bg:#14130f; --card:#1d1b16; --text:#ece7db; --muted:#948c7c; --border:#322e25;
+      --backlog:#97a8c8;
       --working:#4cc07f; --waiting:#e59b3c; --review:#a98af0; --done:#6f695d;
       --accent:#7ea2ff; --error:#f0705f; --accent-soft:#1d2740;
     }
@@ -106,13 +108,16 @@
   .side { grid-column:2; grid-row:1 / span 2; display:flex; flex-direction:column; gap:4px;
           font-family:var(--mono); font-size:12.5px; color:var(--muted); padding-top:3px; }
   .side .val { word-break:break-all; }
-  .side .resume { user-select:all; cursor:copy; color:var(--text); }
-  .side .act { align-self:flex-start; margin-top:4px; font-family:var(--mono); font-size:12px;
-               font-weight:600; color:var(--muted); background:none; cursor:pointer;
-               border:1px solid var(--border); border-radius:6px; padding:3px 11px; }
-  .side .act:hover { color:var(--working); border-color:var(--working); }
+  /* Copyable follow/resume commands and the small bordered action buttons are
+     shared between the list rows and the kanban cards. */
+  .side .resume, .kcard .kfollow { user-select:all; cursor:copy; color:var(--text); }
+  .act, .kbtn { font-family:var(--mono); font-size:12px; font-weight:600; color:var(--muted);
+                background:none; cursor:pointer; border:1px solid var(--border);
+                border-radius:6px; padding:3px 11px; }
+  .side .act { align-self:flex-start; margin-top:4px; }
+  .act:hover, .kbtn:hover:not([disabled]) { color:var(--working); border-color:var(--working); }
   .side .act.reopen:hover { color:var(--accent); border-color:var(--accent); }
-  .side .act.armed { color:var(--error); border-color:var(--error); font-weight:700; }
+  .act.armed { color:var(--error); border-color:var(--error); font-weight:700; }
   .livedot { display:inline-block; width:8px; height:8px; border-radius:50%;
              background:var(--working); animation:pulse 2s ease-out infinite; }
   @keyframes pulse { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--working) 55%, transparent); }
@@ -125,13 +130,118 @@
   .flash { animation:flash 1.2s ease-out; }
   @keyframes flash { from { background:color-mix(in srgb, var(--accent) 18%, var(--card)); } }
   .empty-board { color:var(--muted); font-size:15px; }
+
+  /* ---- header view switch: a stamp, not a pill ---- */
+  .seg { margin-left:auto; align-self:center; display:flex; font-family:var(--mono); font-size:13px;
+         border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+  .seg button { font:inherit; color:var(--muted); background:none; border:none; cursor:pointer;
+                padding:3px 13px; }
+  .seg button + button { border-left:1px solid var(--border); }
+  .seg button.on { background:var(--text); color:var(--bg); font-weight:600; }
+  .seg + .toggle { margin-left:0; }
+  .toggle[hidden] { display:none; }
+
+  /* ---- kanban: five columns, only this container scrolls sideways ---- */
+  .kanban { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(228px,1fr); gap:18px;
+            overflow-x:auto; padding-bottom:12px; }
+  .col { display:flex; flex-direction:column; gap:10px; min-width:0; }
+  .col.working { --scol:var(--working); } .col.waiting { --scol:var(--waiting); }
+  .col.review  { --scol:var(--review); }  .col.done    { --scol:var(--done); }
+  /* the backlog column alone is a recessed tray — "still in the drawer" */
+  .col.backlog { --scol:var(--backlog); background:color-mix(in srgb, var(--text) 4%, var(--bg));
+                 border:1px dashed color-mix(in srgb, var(--backlog) 45%, transparent);
+                 border-radius:10px; padding:10px; }
+  .col.dragover { outline:2px dashed var(--scol); outline-offset:4px; }
+  .col-head { display:flex; align-items:center; gap:8px; }
+  .col-head .cname { font-family:var(--display); font-size:15px; font-weight:700; }
+  .col-head .ccount { font-family:var(--mono); font-size:12px; color:var(--muted); }
+  .sdot.backlog { background:var(--backlog); }
+
+  .addslot { width:100%; font-family:var(--mono); font-size:13px; color:var(--muted);
+             background:none; border:1px dashed color-mix(in srgb, var(--backlog) 55%, transparent);
+             border-radius:8px; padding:12px; cursor:pointer; text-align:center; }
+  .addslot:hover { color:var(--text); border-color:var(--backlog); }
+
+  .kcard { background:var(--card); border:1px solid var(--border);
+           border-left:3px solid var(--phue-line); border-radius:8px; padding:11px 12px 10px 13px;
+           display:flex; flex-direction:column; gap:6px; cursor:grab; }
+  .kcard.enter { animation:rise .35s ease-out backwards; }
+  .kcard.dragging { opacity:.55; cursor:grabbing; }
+  .col.done .kcard { opacity:.55; }
+  .kcard .ktitle { font-family:var(--display); font-size:15px; font-weight:700; line-height:1.35; }
+  .kcard .kmeta { font-family:var(--mono); font-size:11.5px; color:var(--muted); line-height:1.55;
+                  word-break:break-word; }
+  .kcard .knext { background:var(--accent-soft); border-radius:8px; padding:6px 10px;
+                  font-size:14px; font-weight:600; line-height:1.5; }
+  .kcard .knext .ktag { font-family:var(--mono); font-size:10.5px; font-weight:700;
+                        letter-spacing:.08em; color:var(--accent); margin-right:7px; }
+  .kcard .kempty { color:var(--muted); font-style:italic; font-size:13.5px; }
+  .kcard .kfollow { font-family:var(--mono); font-size:11.5px; word-break:break-all; }
+  .kcard .krow { display:flex; gap:8px; justify-content:flex-end; align-items:center; }
+  .kbtn[disabled] { opacity:.5; cursor:default; }
+
+  /* ---- kick-off popover, anchored inside the card ---- */
+  .kick { display:flex; flex-direction:column; gap:8px; margin-top:2px; padding:9px 10px;
+          border:1px solid var(--border); border-radius:8px;
+          background:color-mix(in srgb, var(--text) 3%, var(--card)); }
+  .kick .krow { justify-content:flex-start; flex-wrap:wrap; }
+  .kick .klabel { font-family:var(--mono); font-size:11.5px; color:var(--muted); letter-spacing:.06em;
+                  flex:none; white-space:nowrap; }
+  .chip { display:inline-flex; align-items:center; font-family:var(--mono); font-size:12px;
+          color:var(--muted); border:1px solid var(--border); border-radius:999px;
+          padding:2px 11px; cursor:pointer; }
+  .chip input { position:absolute; width:1px; height:1px; opacity:0; }
+  .chip.on { color:var(--text); font-weight:600; border-color:var(--accent); background:var(--accent-soft); }
+  .chip:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+  .kchk { display:flex; align-items:flex-start; gap:7px; font-size:12.5px; color:var(--muted);
+          line-height:1.45; cursor:pointer; }
+  .kchk input[disabled] + span { opacity:.55; }
+  .kerr { font-family:var(--mono); font-size:11.5px; color:var(--error); line-height:1.5;
+          word-break:break-word; }
+
+  /* ---- add form (replaces the ＋ slot while open) ---- */
+  .addform { display:grid; grid-template-columns:58px minmax(0,1fr); gap:7px 12px;
+             background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px; }
+  .addform .tag { font-size:12.5px; font-weight:700; text-align:right; padding-top:6px;
+                  letter-spacing:.08em; color:var(--muted); }
+  .addform input, .addform textarea { width:100%; font-family:var(--display); font-size:14px;
+             color:var(--text); background:var(--bg); border:1px solid var(--border);
+             border-radius:6px; padding:5px 8px; }
+  .addform input.f-dir { font-family:var(--mono); font-size:12.5px; }
+  .addform textarea { resize:vertical; line-height:1.5; }
+  .addform .kerr { grid-column:2; }
+  .addform .krow { grid-column:1 / -1; justify-content:flex-end; flex-wrap:wrap; }
+
+  /* ---- one-line notice above the 進行中 column ---- */
+  .notice { font-family:var(--mono); font-size:11.5px; line-height:1.5; border-radius:8px;
+            padding:7px 10px; user-select:all; cursor:copy; overflow-wrap:break-word;
+            border:1px solid color-mix(in srgb, var(--working) 45%, transparent);
+            background:color-mix(in srgb, var(--working) 10%, var(--card)); color:var(--text); }
+  .notice.err { border-color:color-mix(in srgb, var(--error) 45%, transparent);
+                background:color-mix(in srgb, var(--error) 10%, var(--card)); color:var(--error); }
+
+  /* 卡片用 :focus（不是 :focus-visible）：`[` `]` 是對「有焦點的卡片」動作，
+     所以焦點在哪一定要看得見，重畫後也還在。 */
+  .kcard:focus, .kanban :focus-visible, .seg button:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px; }
+
+  @media (max-width: 720px) {
+    .kanban { grid-auto-flow:row; grid-auto-columns:auto; overflow-x:visible; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .row.enter, .kcard.enter, .flash, .hb .dot.beat, .livedot { animation:none; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>Active Work</h1>
   <span class="hb" id="hb"><span class="dot" id="hbdot"></span><span id="hbtext">loading…</span></span>
-  <label class="toggle"><input type="checkbox" id="showDone"> show done</label>
+  <div class="seg" id="viewSwitch" role="group" aria-label="檢視方式">
+    <button type="button" data-view="list">清單</button>
+    <button type="button" data-view="kanban">看板</button>
+  </div>
+  <label class="toggle" id="doneToggle"><input type="checkbox" id="showDone"> show done</label>
 </header>
 <div class="rule"></div>
 <main id="board"></main>
@@ -144,10 +254,62 @@ let lastData = null;
 let showDone = false;
 let firstRender = true;
 
+// Kanban columns, left to right; also the order `[` / `]` walk.
+const KANBAN_COLUMNS = [
+  { state: 'backlog', label: '待辦' },
+  { state: 'working', label: '進行中' },
+  { state: 'waiting', label: '等待' },
+  { state: 'review', label: '審查' },
+  { state: 'done', label: '完成' },
+];
+const KANBAN_STATES = KANBAN_COLUMNS.map(column => column.state);
+const DONE_WINDOW_MS = 7 * 86400 * 1000;
+
+let view = 'list';
+try {
+  const saved = localStorage.getItem('aw.view');
+  if (saved === 'list' || saved === 'kanban') view = saved;
+} catch (error) { /* 沒有 localStorage 就用預設清單 */ }
+
+let addOpen = false;      // 待辦欄的新增表單是否展開
+let kickPanel = null;     // 開啟中的 kick popover 的 task id
+let notice = null;        // { column, text, tone, until }
+let dragId = null;        // 正在拖曳的 task id
+let pendingFocus = null;  // { id, until } — 鍵盤搬動後把焦點還給卡片
+let panelDirty = false;   // 面板剛開/剛關，那一欄這次要重畫（其他時候鎖住不動）
+
+// 面板開關都走這裡，才不會被「鎖住的欄位不重畫」擋掉第一次繪製。
+function openPanels(next) {
+  addOpen = next.add === undefined ? addOpen : next.add;
+  kickPanel = next.kick === undefined ? kickPanel : next.kick;
+  panelDirty = true;
+  render(lastData);
+}
+
 document.getElementById('showDone').onchange = event => {
   showDone = event.target.checked;
   render(lastData);
 };
+
+const viewSwitch = document.getElementById('viewSwitch');
+viewSwitch.addEventListener('click', event => {
+  const button = event.target.closest('button[data-view]');
+  if (button) setView(button.dataset.view);
+});
+
+function setView(next) {
+  if (next !== 'list' && next !== 'kanban') return;
+  if (next !== view) { addOpen = false; kickPanel = null; notice = null; }
+  view = next;
+  try { localStorage.setItem('aw.view', view); } catch (error) { /* 私密視窗會擋，忽略 */ }
+  for (const button of viewSwitch.querySelectorAll('button[data-view]')) {
+    const on = button.dataset.view === view;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  document.getElementById('doneToggle').hidden = view === 'kanban';
+  render(lastData);
+}
 
 function age(iso) {
   const seconds = Math.max(0, (Date.now() - new Date(iso)) / 1000);
@@ -157,10 +319,12 @@ function age(iso) {
   return Math.floor(seconds / 86400) + 'd ago';
 }
 
+// Safe in text AND attribute positions: task fields come from agents and
+// end up inside aria-label="…" / value="…", so quotes must be escaped too.
 function esc(text) {
-  const span = document.createElement('span');
-  span.textContent = text;
-  return span.innerHTML;
+  return String(text ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function projectHue(name) {
@@ -207,15 +371,28 @@ board.addEventListener('click', async event => {
   const key = `${button.dataset.action}:${button.dataset.id}`;
   if ((armed.get(key) || 0) > Date.now()) {
     armed.delete(key);
+    // done/reopen are just state changes; only remove has its own route.
+    const id = encodeURIComponent(button.dataset.id);
+    const url = { done: `/state?id=${id}&state=done`, reopen: `/state?id=${id}&state=working`,
+                  remove: `/remove?id=${id}` }[button.dataset.action];
     try {
-      await fetch(`/${button.dataset.action}?id=${encodeURIComponent(button.dataset.id)}`,
-        { method: 'POST', headers: { 'X-AW': '1' } });
+      await fetch(url, { method: 'POST', headers: { 'X-AW': '1' } });
     } catch (error) { /* 下一次輪詢會反映實際狀態 */ }
     tick();
   } else {
     armed.set(key, Date.now() + 4000);
+    // 看板欄位開著面板時不會重繪，所以就地換掉按鈕字樣。
+    const armLabel = button.dataset.armLabel;
+    const idleLabel = button.textContent;
+    if (armLabel) { button.textContent = armLabel; button.classList.add('armed'); }
     render(lastData);
-    setTimeout(() => render(lastData), 4100);
+    setTimeout(() => {
+      if (armLabel && button.isConnected) {
+        button.textContent = idleLabel;
+        button.classList.remove('armed');
+      }
+      render(lastData);
+    }, 4100);
   }
 });
 
@@ -262,7 +439,15 @@ function rowHtml(task, index) {
 
 function render(data) {
   if (!data) return;
+  if (view === 'kanban') renderKanban(data); else renderList(data);
+  firstRender = false;
+  for (const task of data.tasks) lastStamp[task.id] = task.updated_at;
+}
+
+function renderList(data) {
+  // 待辦只住在看板的抽屜裡，清單維持「手上正在跑的東西」（跟 `aw list` 一致）。
   const visible = data.tasks
+    .filter(task => task.state !== 'backlog')
     .filter(task => showDone || task.state !== 'done')
     .sort(byRecency);
 
@@ -297,9 +482,397 @@ function render(data) {
   }
 
   board.innerHTML = html || '<p class="empty-board">No active work.</p>';
-  firstRender = false;
-  for (const task of data.tasks) lastStamp[task.id] = task.updated_at;
 }
+
+/* ------------------------------ kanban view ------------------------------ */
+
+function taskById(id) {
+  return lastData ? lastData.tasks.find(task => task.id === id) : null;
+}
+
+function projectHomes() {
+  return lastData && Array.isArray(lastData.projects) ? lastData.projects : [];
+}
+
+// The column whose DOM must survive this tick because a panel is open in it.
+function lockedColumn() {
+  if (addOpen) return 'backlog';
+  if (kickPanel) {
+    const task = taskById(kickPanel);
+    return task ? task.state : 'backlog';
+  }
+  return null;
+}
+
+async function errorText(response) {
+  try {
+    const data = await response.clone().json();
+    if (data && data.error) return String(data.error);
+  } catch (error) { /* 不是 JSON（例如後端還沒實作的 404）就退回狀態碼 */ }
+  return `HTTP ${response.status}`;
+}
+
+function kickoffLine(task) {
+  const kickoff = task.kickoff;
+  if (!kickoff) return '';
+  if (kickoff.agent === 'codex' && kickoff.log) {
+    const parts = String(kickoff.log).split('/');
+    return `log: ${parts[parts.length - 1]}`;
+  }
+  if (kickoff.handle) return `claude attach ${kickoff.handle}`;
+  return '';
+}
+
+function kickPanelHtml(task) {
+  return `<div class="kick" data-id="${esc(task.id)}">
+    <div class="krow"><span class="klabel">交給誰</span>
+      <label class="chip on"><input type="radio" name="ag-${esc(task.id)}" value="claude" checked> claude</label>
+      <label class="chip"><input type="radio" name="ag-${esc(task.id)}" value="codex"> codex</label>
+    </div>
+    <label class="kchk"><input type="checkbox" class="wt" checked>
+      <span>在新的 worktree 裡做（只有 claude 支援）</span></label>
+    <div class="kerr" hidden></div>
+    <div class="krow">
+      <button type="button" class="kbtn kcancel">取消</button>
+      <button type="button" class="kbtn kgo">開始執行</button>
+    </div>
+  </div>`;
+}
+
+function cardHtml(task, index) {
+  const hue = projectHue(task.project);
+  const backlog = task.state === 'backlog';
+  const changed = lastStamp[task.id] && lastStamp[task.id] !== task.updated_at;
+  const fresh = !(task.id in lastStamp);
+  const delay = firstRender ? ` style="animation-delay:${index * 45}ms"` : '';
+
+  let chip = '';
+  if (backlog && task.summary) {
+    chip = `<div class="knext">${esc(task.summary)}</div>`;
+  } else if (task.next) {
+    chip = `<div class="knext"><span class="ktag">下一步</span>${esc(task.next)}</div>`;
+  } else if (backlog) {
+    chip = '<div class="kempty">尚未設定下一步</div>';
+  }
+
+  const follow = kickoffLine(task);
+  const removeArmed = (armed.get(`remove:${task.id}`) || 0) > Date.now();
+  const actions = backlog ? `<div class="krow">
+      <button type="button" class="kbtn kickopen" data-id="${esc(task.id)}">▶ 開始</button>
+      <button class="act remove${removeArmed ? ' armed' : ''}" data-id="${esc(task.id)}"
+        data-action="remove" data-arm-label="再點一次移除" title="移除這個待辦">${removeArmed ? '再點一次移除' : '×'}</button>
+    </div>` : '';
+
+  return `<article class="kcard${fresh ? ' enter' : ''}${changed ? ' flash' : ''}"
+    draggable="true" tabindex="0" data-id="${esc(task.id)}"
+    aria-label="${esc(task.title)}"
+    style="--phue-line:light-dark(hsla(${hue},55%,45%,.55), hsla(${hue},65%,65%,.6))"${delay}>
+    <div class="ktitle">${esc(task.title)}</div>
+    <div class="kmeta">${esc(task.project)} · ${esc(task.id)}${task.agent ? ` · via ${esc(task.agent)}` : ''}</div>
+    ${chip}
+    <div class="kmeta">${age(task.updated_at)}${task.time_seconds ? ` · ⏱ ${fmtDuration(task.time_seconds)}` : ''}${isLive(task) ? ' <span class="livedot" title="agent 正在執行"></span>' : ''}</div>
+    ${follow ? `<div class="kfollow" title="點一下全選，複製後貼到 terminal">${esc(follow)}</div>` : ''}
+    ${actions}
+    ${kickPanel === task.id ? kickPanelHtml(task) : ''}
+  </article>`;
+}
+
+function addFormHtml() {
+  const options = projectHomes()
+    .map(home => `<option value="${esc(home.name)}"></option>`).join('');
+  return `<form class="addform">
+    <span class="tag">專案</span>
+    <input class="f-project" name="project" list="aw-projects" autocomplete="off" aria-label="專案">
+    <datalist id="aw-projects">${options}</datalist>
+    <span class="tag">目錄</span>
+    <input class="f-dir" name="dir" autocomplete="off" spellcheck="false" aria-label="目錄">
+    <span class="tag">想做什麼</span>
+    <input class="f-title" name="title" required autocomplete="off" aria-label="想做什麼">
+    <span class="tag">說明</span>
+    <textarea class="f-summary" name="summary" rows="2" aria-label="說明"></textarea>
+    <span class="tag">第一步</span>
+    <input class="f-next" name="next" autocomplete="off" aria-label="第一步">
+    <div class="kerr" hidden></div>
+    <div class="krow">
+      <button type="button" class="kbtn addcancel">取消</button>
+      <button type="submit" class="kbtn addgo">加入待辦</button>
+    </div>
+  </form>`;
+}
+
+function columnHtml(column, tasks, startIndex) {
+  const count = column.state === 'done' ? '7 天內' : String(tasks.length);
+  let html = `<div class="col-head"><span class="sdot ${column.state}"></span>
+    <span class="cname">${column.label}</span><span class="ccount">${count}</span></div>`;
+  if (notice && notice.column === column.state && notice.until > Date.now()) {
+    html += `<div class="notice${notice.tone === 'err' ? ' err' : ''}">${esc(notice.text)}</div>`;
+  }
+  if (column.state === 'backlog') {
+    html += addOpen ? addFormHtml()
+      : '<button type="button" class="addslot">＋ 排一件事</button>';
+  }
+  html += tasks.map((task, offset) => cardHtml(task, startIndex + offset)).join('');
+  return html;
+}
+
+function kanbanRoot() {
+  const existing = board.querySelector('.kanban');
+  if (existing) return existing;
+  const root = document.createElement('div');
+  root.className = 'kanban';
+  for (const column of KANBAN_COLUMNS) {
+    const section = document.createElement('section');
+    section.className = `col ${column.state}`;
+    section.dataset.state = column.state;
+    root.appendChild(section);
+  }
+  board.replaceChildren(root);
+  return root;
+}
+
+// 每 2 秒重畫會把有焦點的元素換掉，所以先記下焦點在哪，畫完再放回去。
+function focusMark() {
+  const active = document.activeElement;
+  if (!active || active === document.body) return null;
+  const visible = active.matches(':focus-visible');
+  if (active.classList.contains('addslot')) return { slot: true, visible };
+  const card = active.closest ? active.closest('.kcard') : null;
+  if (!card) return null;
+  let part = null;
+  if (active !== card) part = active.classList.contains('kickopen') ? '.kickopen' : '.act';
+  return { id: card.dataset.id, part, visible };
+}
+
+function restoreFocus(root, mark) {
+  if (!mark) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected) return;
+  const card = mark.slot ? root.querySelector('.addslot')
+    : root.querySelector(`.kcard[data-id="${CSS.escape(mark.id)}"]`);
+  if (!card) return;
+  const target = mark.part ? card.querySelector(mark.part) : card;
+  if (target) target.focus({ preventScroll: true, focusVisible: mark.visible });
+}
+
+function renderKanban(data) {
+  const root = kanbanRoot();
+  const mark = focusMark();
+  const cutoff = Date.now() - DONE_WINDOW_MS;
+  const buckets = new Map(KANBAN_STATES.map(state => [state, []]));
+  for (const task of data.tasks) {
+    if (!buckets.has(task.state)) continue;
+    if (task.state === 'done' && new Date(task.updated_at).getTime() < cutoff) continue;
+    buckets.get(task.state).push(task);
+  }
+  for (const bucket of buckets.values()) bucket.sort(byRecency);
+
+  const locked = panelDirty ? null : lockedColumn();
+  panelDirty = false;
+  let index = 0;
+  for (const [position, column] of KANBAN_COLUMNS.entries()) {
+    const tasks = buckets.get(column.state);
+    const section = root.children[position];
+    if (column.state !== locked) section.innerHTML = columnHtml(column, tasks, index);
+    index += tasks.length;
+  }
+
+  if (pendingFocus && pendingFocus.until < Date.now()) pendingFocus = null;
+  if (pendingFocus) {
+    const card = root.querySelector(`.kcard[data-id="${CSS.escape(pendingFocus.id)}"]`);
+    if (card) { card.focus({ preventScroll: true, focusVisible: true }); pendingFocus = null; }
+  } else {
+    restoreFocus(root, mark);
+  }
+}
+
+function showNotice(column, text, tone) {
+  notice = { column, text, tone, until: Date.now() + 8000 };
+  setTimeout(() => { notice = null; render(lastData); }, 8100);
+}
+
+async function moveTask(id, state) {
+  const task = taskById(id);
+  if (!task || task.state === state) return;
+  try {
+    const response = await fetch(
+      `/state?id=${encodeURIComponent(id)}&state=${encodeURIComponent(state)}`,
+      { method: 'POST', headers: { 'X-AW': '1' } });
+    if (!response.ok) showNotice(state, await errorText(response), 'err');
+  } catch (error) {
+    showNotice(state, '搬不動：連不上 aw serve', 'err');
+  }
+  tick();
+}
+
+async function runKick(panel) {
+  const id = panel.dataset.id;
+  const agent = panel.querySelector('input[type="radio"]:checked').value;
+  const worktree = agent === 'claude' && panel.querySelector('.wt').checked;
+  const go = panel.querySelector('.kgo');
+  const error = panel.querySelector('.kerr');
+  error.hidden = true;
+  go.disabled = true;
+  go.textContent = '啟動中…';
+  let url = `/kick?id=${encodeURIComponent(id)}&agent=${encodeURIComponent(agent)}`;
+  if (worktree) url += '&worktree=1';
+  try {
+    const response = await fetch(url, { method: 'POST', headers: { 'X-AW': '1' } });
+    if (!response.ok) throw new Error(await errorText(response));
+    const result = await response.json().catch(() => ({}));
+    const follow = result.follow || (result.handle ? `claude attach ${result.handle}` : '');
+    kickPanel = null;
+    panelDirty = true;
+    showNotice('working', `已交給 ${agent}${follow ? ` · ${follow}` : ''}`, 'ok');
+    tick();
+  } catch (failure) {
+    error.hidden = false;
+    error.textContent = failure.message || String(failure);
+    go.disabled = false;
+    go.textContent = '開始執行';
+  }
+}
+
+async function submitAdd(form) {
+  const value = selector => form.querySelector(selector).value.trim();
+  const error = form.querySelector('.kerr');
+  const go = form.querySelector('.addgo');
+  const title = value('.f-title');
+  error.hidden = true;
+  if (!title) { form.querySelector('.f-title').focus(); return; }
+  go.disabled = true;
+  try {
+    const response = await fetch('/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AW': '1' },
+      body: JSON.stringify({
+        title,
+        project: value('.f-project'),
+        dir: value('.f-dir'),
+        summary: value('.f-summary'),
+        next: value('.f-next'),
+      }),
+    });
+    if (!response.ok) throw new Error(await errorText(response));
+    addOpen = false;
+    panelDirty = true;
+    tick();
+  } catch (failure) {
+    error.hidden = false;
+    error.textContent = failure.message || String(failure);
+    go.disabled = false;
+  }
+}
+
+board.addEventListener('click', event => {
+  if (view !== 'kanban') return;
+  if (event.target.closest('.addslot')) {
+    openPanels({ add: true, kick: null });
+    const field = board.querySelector('.addform .f-project');
+    if (field) field.focus();
+    return;
+  }
+  if (event.target.closest('.addcancel')) { openPanels({ add: false }); return; }
+  const open = event.target.closest('.kickopen');
+  if (open) {
+    openPanels({ add: false, kick: kickPanel === open.dataset.id ? null : open.dataset.id });
+    return;
+  }
+  if (event.target.closest('.kcancel')) { openPanels({ kick: null }); return; }
+  const go = event.target.closest('.kgo');
+  if (go) runKick(go.closest('.kick'));
+});
+
+board.addEventListener('submit', event => {
+  const form = event.target.closest('.addform');
+  if (!form) return;
+  event.preventDefault();
+  submitAdd(form);
+});
+
+board.addEventListener('change', event => {
+  const panel = event.target.closest('.kick');
+  if (!panel || event.target.type !== 'radio') return;
+  for (const chip of panel.querySelectorAll('.chip')) {
+    chip.classList.toggle('on', chip.querySelector('input').checked);
+  }
+  const worktree = panel.querySelector('.wt');
+  const claude = event.target.value === 'claude';
+  worktree.disabled = !claude;
+  worktree.checked = claude;
+});
+
+// Typing a known project name fills the directory in, but never overwrites
+// a directory the user edited themselves.
+board.addEventListener('input', event => {
+  const form = event.target.closest('.addform');
+  if (!form) return;
+  if (event.target.classList.contains('f-dir')) { event.target.dataset.touched = '1'; return; }
+  if (!event.target.classList.contains('f-project')) return;
+  const dir = form.querySelector('.f-dir');
+  if (dir.dataset.touched === '1' && dir.value.trim()) return;
+  const name = event.target.value.trim().toLowerCase();
+  const home = projectHomes().find(entry => entry.name.toLowerCase() === name);
+  if (home) dir.value = home.directory;
+});
+
+board.addEventListener('keydown', event => {
+  if (view !== 'kanban') return;
+  if (event.key === 'Escape') {
+    if (event.target.closest('.addform')) openPanels({ add: false });
+    else if (event.target.closest('.kick')) openPanels({ kick: null });
+    return;
+  }
+  if (event.key !== '[' && event.key !== ']') return;
+  const card = event.target.classList && event.target.classList.contains('kcard') ? event.target : null;
+  if (!card) return;
+  const task = taskById(card.dataset.id);
+  if (!task) return;
+  const from = KANBAN_STATES.indexOf(task.state);
+  const to = Math.min(KANBAN_STATES.length - 1, Math.max(0, from + (event.key === ']' ? 1 : -1)));
+  if (from < 0 || to === from) return;
+  event.preventDefault();
+  pendingFocus = { id: task.id, until: Date.now() + 4000 };
+  moveTask(task.id, KANBAN_STATES[to]);
+});
+
+function clearDragOver() {
+  for (const column of board.querySelectorAll('.col.dragover')) column.classList.remove('dragover');
+}
+
+board.addEventListener('dragstart', event => {
+  const card = event.target.closest('.kcard');
+  if (!card) return;
+  dragId = card.dataset.id;
+  card.classList.add('dragging');
+  event.dataTransfer.effectAllowed = 'move';
+  try { event.dataTransfer.setData('text/plain', dragId); } catch (error) { /* Safari */ }
+});
+
+board.addEventListener('dragend', event => {
+  const card = event.target.closest('.kcard');
+  if (card) card.classList.remove('dragging');
+  dragId = null;
+  clearDragOver();
+});
+
+board.addEventListener('dragover', event => {
+  if (!dragId) return;
+  const column = event.target.closest('.col');
+  if (!column) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  if (!column.classList.contains('dragover')) { clearDragOver(); column.classList.add('dragover'); }
+});
+
+board.addEventListener('drop', event => {
+  const column = event.target.closest('.col');
+  if (!column) return;
+  event.preventDefault();
+  const id = dragId || event.dataTransfer.getData('text/plain');
+  dragId = null;
+  clearDragOver();
+  if (id) moveTask(id, column.dataset.state);
+});
 
 function heartbeat(ok, latest) {
   const hb = document.getElementById('hb');
@@ -324,6 +897,7 @@ async function tick() {
   }
 }
 
+setView(view);
 tick();
 setInterval(tick, POLL_MS);
 </script>
