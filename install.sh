@@ -34,6 +34,19 @@ else
   echo "==> Skipping Codex integration (~/.codex not found)"
 fi
 
+if [ "$(uname)" = "Darwin" ]; then
+  echo "==> Installing twice-daily backup LaunchAgent (aw backup)"
+  AW_BIN="$(asdf which aw 2>/dev/null || command -v aw)"
+  AW_HOME_DIR="${AW_HOME:-$HOME/.agent-work}"
+  PLIST="$HOME/Library/LaunchAgents/com.active-work.backup.plist"
+  mkdir -p "$HOME/Library/LaunchAgents" "$AW_HOME_DIR"
+  sed -e "s|__AW_BIN__|$AW_BIN|g" -e "s|__AW_HOME__|$AW_HOME_DIR|g" \
+    "$REPO/integrations/launchd/com.active-work.backup.plist" > "$PLIST"
+  launchctl bootout "gui/$(id -u)/com.active-work.backup" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  echo "    $PLIST (daily at 10:00 and 22:00; log: $AW_HOME_DIR/backup.log)"
+fi
+
 cat <<'EOF'
 
 Done. One manual step remains if the hooks are not wired yet:

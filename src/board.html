@@ -98,6 +98,9 @@
                      font-size:15.5px; font-weight:600; line-height:1.55; }
   .flow .text.now { font-size:14px; color:var(--muted); line-height:1.65; padding:4px 2px 0; }
   .flow .text.empty { color:var(--muted); font-style:italic; font-weight:400; }
+  .flow .tag.did { color:var(--muted); }
+  .flow ul.did { margin:0; padding:2px 0 0 18px; font-size:13.5px; color:var(--muted); line-height:1.6; }
+  .flow ul.did li { margin:0; }
 
   /* Right-hand meta column: aligned across all rows for vertical scanning */
   .side { grid-column:2; grid-row:1 / span 2; display:flex; flex-direction:column; gap:4px;
@@ -242,6 +245,8 @@ function rowHtml(task, index) {
       <span class="text next${task.next ? '' : ' empty'}">${esc(task.next || '尚未設定下一步')}</span>
       <span class="tag now">進度</span>
       <span class="text now${task.summary ? '' : ' empty'}">${esc(task.summary || '尚未記錄進度')}</span>
+      ${task.details && task.details.length ? `<span class="tag did">做了</span>
+      <ul class="did">${task.details.map(line => `<li>${esc(line)}</li>`).join('')}</ul>` : ''}
     </div>
     <div class="side">
       <span>${age(task.updated_at)}${task.time_seconds ? ` · ⏱ ${fmtDuration(task.time_seconds)}` : ''}${isLive(task) ? ' <span class="livedot" title="agent 正在執行"></span>' : ''}</span>

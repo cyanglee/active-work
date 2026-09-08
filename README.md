@@ -45,8 +45,23 @@ aw done CB-142 --summary "Verified and complete"
 
 aw list --all
 
+aw update CB-142 --detail "Moved rounding to the final total"   # work log bullet
+
 aw time                  # active time per task, merged from heartbeats
 aw time --month 2026-08  # one month only (local time)
+```
+
+## Backup
+
+`aw backup` turns `$AW_HOME` into a git repository on first run and commits
+every change since the last snapshot; if a remote named `origin` exists it
+pushes too. `./install.sh` registers a macOS LaunchAgent that runs it daily at
+10:00 and 22:00 local time (log: `$AW_HOME/backup.log`). To keep a copy off
+this machine, point it at a private repository once:
+
+```bash
+git -C ~/.agent-work remote add origin git@github.com:<you>/agent-work-backup.git
+aw backup   # first push
 ```
 
 Active time comes from heartbeats: the PostToolUse hooks (see
