@@ -20,8 +20,11 @@
     --latin:"Klee One","Iansui",sans-serif;
   }
   * { box-sizing:border-box; margin:0; font-style:normal; }   /* 全站不用斜體 */
+  /* 真實的 headline 很長，還會夾 working/waiting/review 這種不能斷的英文串，
+     所以整頁都允許在任何地方換行 —— 一格撐寬，七格就一起破版。 */
   body { background:var(--bg); color:var(--text); font-family:var(--zh); font-size:15px;
-         line-height:1.85; max-width:1060px; margin:0 auto; padding:36px 26px 80px; }
+         line-height:1.85; max-width:1060px; margin:0 auto; padding:36px 26px 80px;
+         overflow-wrap:anywhere; }
   :focus-visible { outline:2px solid var(--indigo); outline-offset:2px; }
 
   header { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
@@ -51,8 +54,10 @@
   /* ---- 週：手帳攤開的一週七格 ---- */
   .spread { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); border:2px solid var(--indigo);
             border-radius:12px; overflow:hidden; background:var(--card); }
+  /* 七格高度鎖死：長短不一的 headline 不能把某一欄拉高或撐寬 */
   .cell { font:inherit; color:inherit; text-align:left; background:none; cursor:pointer;
-          border:none; border-right:1px solid var(--border); padding:12px 12px 14px; min-height:190px;
+          border:none; border-right:1px solid var(--border); padding:12px 12px 14px;
+          min-width:0; min-height:196px; max-height:196px; overflow:hidden;
           display:flex; flex-direction:column; gap:8px; }
   .cell:last-child { border-right:none; }
   .cell:hover { background:#fbfaf6; }
@@ -62,8 +67,11 @@
   .cell .time { margin-left:auto; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
   .cell.today { background:#f4f5fb; }
   .cell.today .n { color:var(--indigo); }
-  .cell.on { box-shadow:inset 0 0 0 2px var(--indigo); }
-  .cell .hl { display:block; font-size:13.5px; line-height:1.8; text-wrap:pretty; }
+  /* 選中／焦點都畫在格子「裡面」，才不會疊到外框那條 2px 靛藍線 */
+  .cell.on, .cell:focus-visible { box-shadow:inset 0 0 0 2px var(--indigo); outline:none; }
+  .cell .hl { display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical;
+              overflow:hidden; max-height:calc(1.8em * 4); font-size:13.5px; line-height:1.8;
+              text-wrap:pretty; overflow-wrap:anywhere; }
   .cell .rest { display:block; color:var(--muted); font-size:13px; }
   mark { background:linear-gradient(transparent 55%, var(--hl) 55%); color:inherit; padding:0 1px; }
 
@@ -81,21 +89,34 @@
   .detail .hl { font-size:17.5px; line-height:2; max-width:60ch; margin-bottom:16px; text-wrap:pretty; }
   .detail .hl mark { background:linear-gradient(transparent 52%, var(--hl) 52%); padding:0 2px; }
 
-  .log { display:grid; gap:10px; }
-  .row { display:grid; grid-template-columns:52px 104px minmax(0,1fr); gap:14px; align-items:baseline; }
-  .row time { font-family:var(--latin); font-size:12px; color:var(--muted); text-align:right;
-              font-variant-numeric:tabular-nums; }
-  /* 專案不上色：中性框線籤，跟看板的顏色系統刻意分開 */
-  .row .proj { font-family:var(--latin); font-size:11.5px; font-weight:600; letter-spacing:.03em;
-               padding:1px 8px; border-radius:5px; text-align:center; color:var(--muted);
-               border:1px solid var(--border); overflow:hidden; text-overflow:ellipsis;
-               white-space:nowrap; }
-  .row .what { max-width:60ch; }
-  .row .what.faint { color:var(--muted); }
-  .row .what small { color:var(--muted); font-family:var(--latin); font-size:11.5px; margin-left:8px; }
-  .row .stamp { font-family:var(--latin); font-size:11px; font-weight:600; color:var(--indigo);
-                border:1px solid var(--indigo); border-radius:5px; padding:0 6px; margin-left:8px;
-                white-space:nowrap; }
+  /* 展開的一天：先分專案（用看板同一套色相），專案裡先完成、後進行中 */
+  .groups { display:grid; gap:22px; }
+  .pgroup { display:grid; gap:10px; min-width:0; }
+  .phead { display:flex; align-items:center; gap:9px; flex-wrap:wrap;
+           border-bottom:1px solid var(--border); padding-bottom:6px; }
+  .phead .swatch { width:11px; height:11px; border-radius:3px; background:var(--phue); flex:none; }
+  .phead .pname { font-family:var(--latin); font-size:12.5px; font-weight:600; letter-spacing:.03em;
+                  color:var(--phue-text); border:1px solid var(--phue-edge); background:var(--phue-bg);
+                  border-radius:6px; padding:1px 9px; }
+  .phead .ptime { margin-left:auto; font-family:var(--latin); font-size:12px; color:var(--muted);
+                  font-variant-numeric:tabular-nums; }
+  .bucket { font-size:12px; color:var(--muted); letter-spacing:.14em; margin-top:2px; }
+  .tcard { border-left:3px solid var(--phue); padding:1px 0 3px 13px; display:grid; gap:5px;
+           min-width:0; }
+  .tcard + .tcard { margin-top:10px; }
+  .ttop { display:flex; align-items:baseline; gap:9px; flex-wrap:wrap; }
+  .ttitle { font-size:15px; }
+  .tmeta { font-family:var(--latin); font-size:11.5px; color:var(--muted); }
+  .ttime { margin-left:auto; font-family:var(--latin); font-size:11.5px; color:var(--muted);
+           font-variant-numeric:tabular-nums; }
+  .stamp { font-family:var(--latin); font-size:11px; font-weight:600; color:var(--indigo);
+           border:1px solid var(--indigo); border-radius:5px; padding:0 6px; white-space:nowrap; }
+  .titems { list-style:none; padding:0; display:grid; gap:5px; }
+  .titem { display:grid; grid-template-columns:52px minmax(0,1fr); gap:12px; align-items:baseline; }
+  .titem time { font-family:var(--latin); font-size:12px; color:var(--muted); text-align:right;
+                font-variant-numeric:tabular-nums; }
+  .titem .what { max-width:60ch; }
+  .tnote { color:var(--muted); font-size:13.5px; }
 
   /* ---- 月：週一起算的月曆 ---- */
   .month { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px;
@@ -116,6 +137,7 @@
   .month .mc .one { font-size:12px; line-height:1.5; overflow:hidden; display:-webkit-box;
                     -webkit-box-orient:vertical; -webkit-line-clamp:1; }
   .month .mc.today { box-shadow:inset 0 0 0 2px var(--indigo); }
+  .month button.mc:focus-visible { box-shadow:inset 0 0 0 2px var(--indigo); outline:none; }
   .month .mc.today .n { color:var(--indigo); }
 
   .note { margin-top:16px; color:var(--muted); font-size:13.5px; }
@@ -128,10 +150,9 @@
   @media (max-width:860px) {
     body { padding:26px 16px 60px; }
     .spread { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    .cell { border-bottom:1px solid var(--border); min-height:0; }
+    .cell { border-bottom:1px solid var(--border); min-height:0; max-height:none; }
     .detail { padding:20px 16px 18px; }
-    .row { grid-template-columns:52px minmax(0,1fr); }
-    .row .proj { display:none; }
+    .titem { grid-template-columns:46px minmax(0,1fr); gap:9px; }
     .month .mc { min-height:62px; padding:6px 4px; }
     .month .mc .n { font-size:15px; }
     .month .mc .time { font-size:10px; white-space:nowrap; }   /* 窄螢幕不讓 2h 40m 斷行 */
@@ -309,59 +330,84 @@ function loadDays(route) {
 }
 
 /* ---- 螢光筆：畫「第一個小句」 ----
-   規則：切在第一個「；」之前，再受上限字數約束（週格 12 字、單日 24 字），取較短的那個；
-   若剛好切在英數字中間，往後延到那個字結束（最多再 12 字），免得把 journal.json 或
-   AW-0074 切一半。 */
-const WORDISH = /[A-Za-z0-9._-]/;
-function headlineHtml(text, cap) {
+   過渡規則（等 LLM 寫真正的摘要之前）：整個第一句（到第一個「；」為止）都畫上，
+   不切字數 —— 長度交給格子的 line-clamp 管。 */
+function headlineHtml(text) {
   const line = String(text || '');
   if (!line) return '';
   const semicolon = line.indexOf('；');
   let cut = semicolon === -1 ? line.length : semicolon;
-  if (cap && cut > cap) cut = cap;
-  if (cut < line.length && WORDISH.test(line[cut - 1]) && WORDISH.test(line[cut])) {
-    const limit = Math.min(line.length, cut + 12);
-    while (cut < limit && WORDISH.test(line[cut])) cut += 1;
-  }
   while (cut > 1 && '。，、；'.includes(line[cut - 1])) cut -= 1;   // 螢光筆不畫句號
   return `<mark>${esc(line.slice(0, cut))}</mark>${esc(line.slice(cut))}`;
 }
 
-/* ---- 一天的明細 ---- */
-function dayRows(day) {
-  const rows = [];
+// 跟看板同一個雜湊，同一個專案在兩邊是同一個顏色。
+function projectHue(name) {
+  let hash = 0;
+  for (const ch of String(name).toLowerCase()) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return hash % 360;
+}
+
+function hueVars(name) {
+  const hue = projectHue(name);
+  return `--phue:hsla(${hue},55%,45%,.55); --phue-text:hsl(${hue},55%,32%); ` +
+    `--phue-edge:hsla(${hue},55%,45%,.45); --phue-bg:hsla(${hue},60%,55%,.10)`;
+}
+
+/* ---- 一天的明細：先分專案，專案裡先完成、後進行中 ---- */
+function dayGroups(day) {
+  const groups = new Map();
   for (const task of day.tasks || []) {
-    const items = task.items || [];
-    if (items.length === 0) {
-      // 有 ping 但那天沒寫細節：還是列一行，才看得出時間花在哪。
-      rows.push({ at: null, text: task.title, task, faint: true });
-    } else {
-      for (const item of items) rows.push({ at: item.at || null, text: item.text, task, faint: false });
-    }
+    const key = task.project || '（沒有專案）';
+    if (!groups.has(key)) groups.set(key, { project: key, seconds: 0, done: [], live: [] });
+    const group = groups.get(key);
+    group.seconds += task.seconds || 0;
+    (task.done_today ? group.done : group.live).push(task);
   }
-  const stamp = row => (row.at ? Date.parse(row.at) : NaN);
-  rows.sort((a, b) => {
-    const left = stamp(a);
-    const right = stamp(b);
+  return [...groups.values()].sort((a, b) => b.seconds - a.seconds);
+}
+
+function taskHtml(task) {
+  const items = [...(task.items || [])];
+  const stampOf = item => (item.at ? Date.parse(item.at) : NaN);
+  items.sort((a, b) => {
+    const left = stampOf(a);
+    const right = stampOf(b);
     if (Number.isNaN(left) && Number.isNaN(right)) return 0;
     if (Number.isNaN(left)) return 1;             // 沒時戳的（舊的 detail）排最後
     if (Number.isNaN(right)) return -1;
     return left - right;
   });
-  return rows;
+  const meta = [task.id, task.agent ? `via ${task.agent}` : null].filter(Boolean).join(' · ');
+  const stamp = task.done_today ? '<span class="stamp">完成</span>' : '';
+  const lines = items.map(item => {
+    const time = item.at ? new Date(item.at) : null;
+    const clock = time && !Number.isNaN(time.getTime())
+      ? `${pad(time.getHours())}:${pad(time.getMinutes())}` : '—';
+    return `<li class="titem"><time>${esc(clock)}</time>` +
+      `<span class="what">${esc(item.text)}</span></li>`;
+  }).join('');
+  return '<article class="tcard"><div class="ttop">' +
+    `<span class="ttitle">${esc(task.title)}</span><span class="tmeta">${esc(meta)}</span>${stamp}` +
+    `<span class="ttime">${esc(fmtDuration(task.seconds))}</span></div>` +
+    (lines ? `<ul class="titems">${lines}</ul>`
+      : '<p class="tnote">這個任務今天只有計時，沒有寫下細節。</p>') +
+    '</article>';
 }
 
-function rowHtml(row) {
-  const task = row.task;
-  const time = row.at ? new Date(row.at) : null;
-  const clock = time && !Number.isNaN(time.getTime())
-    ? `${pad(time.getHours())}:${pad(time.getMinutes())}` : '—';
-  const project = task.project ? `<span class="proj">${esc(task.project)}</span>` : '<span></span>';
-  const meta = [task.id, task.agent ? `via ${task.agent}` : null].filter(Boolean).join(' · ');
-  const done = task.done_today ? '<span class="stamp">完成</span>' : '';
-  return `<div class="row"><time>${esc(clock)}</time>${project}` +
-    `<span class="what${row.faint ? ' faint' : ''}">${esc(row.text)}` +
-    (meta ? `<small>${esc(meta)}</small>` : '') + done + '</span></div>';
+function groupHtml(group) {
+  const both = group.done.length && group.live.length;
+  let tasks = '';
+  if (group.done.length) {
+    tasks += (both ? '<p class="bucket">完成</p>' : '') + group.done.map(taskHtml).join('');
+  }
+  if (group.live.length) {
+    tasks += (both ? '<p class="bucket">進行中</p>' : '') + group.live.map(taskHtml).join('');
+  }
+  return `<section class="pgroup" style="${hueVars(group.project)}">` +
+    '<div class="phead"><span class="swatch"></span>' +
+    `<span class="pname">${esc(group.project)}</span>` +
+    `<span class="ptime">${esc(fmtDuration(group.seconds))}</span></div>${tasks}</section>`;
 }
 
 function detailHtml(date, day) {
@@ -375,13 +421,12 @@ function detailHtml(date, day) {
   const projects = new Set(tasks.map(task => task.project).filter(Boolean));
   const summary = `工作 <b>${esc(fmtDuration(day.seconds))}</b> · ${tasks.length} 個任務` +
     (projects.size ? ` · ${projects.size} 個專案` : '');
-  const headline = day.headline
-    ? `<p class="hl">${headlineHtml(day.headline, 24)}</p>` : '';
-  const rows = dayRows(day).map(rowHtml).join('');
+  const headline = day.headline ? `<p class="hl">${headlineHtml(day.headline)}</p>` : '';
+  const groups = dayGroups(day).map(groupHtml).join('');
   return '<section class="detail"><div class="head">' +
     `<span class="d">${date.getDate()}</span><span class="wk">${esc(label)}</span>` +
     `<span class="tt">${summary}</span></div>${headline}` +
-    (rows ? `<div class="log">${rows}</div>` : '<p class="note">這一天只有計時，沒有寫下細節。</p>') +
+    (groups ? `<div class="groups">${groups}</div>` : '<p class="note">這一天沒有任務紀錄。</p>') +
     '</section>';
 }
 
@@ -436,7 +481,7 @@ function renderWeekly(route, days) {
     // 格子是 <button>，裡面只能放 phrasing content，所以用 span 不用 p。
     const body = day
       ? (day.headline
-        ? `<span class="hl">${headlineHtml(day.headline, 12)}</span>`
+        ? `<span class="hl">${headlineHtml(day.headline)}</span>`
         : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
       : '<span class="rest">—</span>';
     return `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}"` +
