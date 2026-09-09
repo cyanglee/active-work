@@ -57,7 +57,7 @@
   /* 七格高度鎖死：長短不一的 headline 不能把某一欄拉高或撐寬 */
   .cell { font:inherit; color:inherit; text-align:left; background:none; cursor:pointer;
           border:none; border-right:1px solid var(--border); padding:12px 12px 14px;
-          min-width:0; min-height:196px; max-height:196px; overflow:hidden;
+          min-width:0; min-height:216px; max-height:216px; overflow:hidden;
           display:flex; flex-direction:column; gap:8px; }
   .cell:last-child { border-right:none; }
   .cell:hover { background:#fbfaf6; }
@@ -73,6 +73,11 @@
               overflow:hidden; max-height:calc(1.8em * 4); font-size:13.5px; line-height:1.8;
               text-wrap:pretty; overflow-wrap:anywhere; }
   .cell .rest { display:block; color:var(--muted); font-size:13px; }
+  /* v2：一格最多三個專案，每個專案一句話，各自夾成兩行 */
+  .cell .plines { display:flex; flex-direction:column; gap:6px; overflow:hidden; }
+  .cell .pline { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+                 overflow:hidden; font-size:12.5px; line-height:1.6; overflow-wrap:anywhere; }
+  .cell .pn { font-family:var(--latin); font-size:11px; color:var(--muted); margin-right:6px; }
   mark { background:linear-gradient(transparent 55%, var(--hl) 55%); color:inherit; padding:0 1px; }
 
   /* ---- 展開的一天（週視圖底下 / 日視圖本身） ---- */
@@ -101,6 +106,12 @@
   .phead .ptime { margin-left:auto; font-family:var(--latin); font-size:12px; color:var(--muted);
                   font-variant-numeric:tabular-nums; }
   .bucket { font-size:12px; color:var(--muted); letter-spacing:.14em; margin-top:2px; }
+  /* v2 主體：專案的一句話 + 重點條列，原始紀錄收在下面 */
+  .phl { font-size:15.5px; line-height:1.9; max-width:60ch; }
+  .pbul { list-style:none; padding:0; display:grid; gap:4px; font-size:14px; max-width:60ch; }
+  .pbul li { padding-left:15px; position:relative; }
+  .pbul li::before { content:"·"; position:absolute; left:4px; color:var(--phue-text); }
+  .raw { margin-top:4px; display:grid; gap:8px; }
   .tcard { border-left:3px solid var(--phue); padding:1px 0 3px 13px; display:grid; gap:5px;
            min-width:0; }
   .tcard + .tcard { margin-top:10px; }
@@ -381,8 +392,8 @@ function dayGroups(day) {
   return [...groups.values()].sort((a, b) => b.seconds - a.seconds);
 }
 
-function taskHtml(task, collapsed) {
-  const items = [...(task.items || [])].filter(item => !(collapsed && item.important === false));
+function taskHtml(task) {
+  const items = [...(task.items || [])];
   const stampOf = item => (item.at ? Date.parse(item.at) : NaN);
   items.sort((a, b) => {
     const left = stampOf(a);
@@ -405,38 +416,49 @@ function taskHtml(task, collapsed) {
     `<span class="ttitle">${esc(task.title)}</span><span class="tmeta">${esc(meta)}</span>${stamp}` +
     `<span class="ttime">${esc(fmtDuration(task.seconds))}</span></div>` +
     (lines ? `<ul class="titems">${lines}</ul>`
-      : (task.items || []).length ? ''      // 全被收起來了，交給群組的「還有 N 項」說明
-        : '<p class="tnote">這個任務今天只有計時，沒有寫下細節。</p>') +
+      : '<p class="tnote">這個任務今天只有計時，沒有寫下細節。</p>') +
     '</article>';
 }
 
-// LLM 沒挑中的細節（important:false）整個專案收成一顆安靜的「還有 N 項」。
-// important 是 null（還沒跑過 LLM）時什麼都不收。
-function groupHtml(group, dayKey) {
-  const key = `${dayKey}|${group.project}`;
-  let hidden = 0;
-  for (const task of [...group.done, ...group.live]) {
-    for (const item of task.items || []) if (item.important === false) hidden += 1;
-  }
-  const collapsed = hidden > 0 && !openGroups.has(key);
+// 原始紀錄：完成／進行中分桶的任務卡，就是 v2 之前一直在用的那一套。
+function rawHtml(group) {
   const both = group.done.length && group.live.length;
   let tasks = '';
   if (group.done.length) {
-    tasks += (both ? '<p class="bucket">完成</p>' : '') +
-      group.done.map(task => taskHtml(task, collapsed)).join('');
+    tasks += (both ? '<p class="bucket">完成</p>' : '') + group.done.map(taskHtml).join('');
   }
   if (group.live.length) {
-    tasks += (both ? '<p class="bucket">進行中</p>' : '') +
-      group.live.map(task => taskHtml(task, collapsed)).join('');
+    tasks += (both ? '<p class="bucket">進行中</p>' : '') + group.live.map(taskHtml).join('');
   }
-  const toggle = hidden > 0
-    ? `<button type="button" class="more" data-group="${esc(key)}">` +
-      `${collapsed ? `還有 ${hidden} 項` : `收起 ${hidden} 項`}</button>`
-    : '';
-  return `<section class="pgroup" style="${hueVars(group.project)}">` +
-    '<div class="phead"><span class="swatch"></span>' +
+  return tasks;
+}
+
+// 一條原始紀錄 = 一行 detail；只有計時、沒寫細節的任務自己算一條。
+function rawCount(group) {
+  return [...group.done, ...group.live]
+    .reduce((total, task) => total + Math.max((task.items || []).length, 1), 0);
+}
+
+/* 有 v2 summary 的專案：headline + bullets 當主體，原始紀錄收在「原始紀錄 N 條」後面。
+   沒有 summary 的專案（模型略過或後端還沒升級）維持 v2 之前的樣子。 */
+function groupHtml(group, dayKey, entry) {
+  const head = `<div class="phead"><span class="swatch"></span>` +
     `<span class="pname">${esc(group.project)}</span>` +
-    `<span class="ptime">${esc(fmtDuration(group.seconds))}</span></div>${tasks}${toggle}</section>`;
+    `<span class="ptime">${esc(fmtDuration(group.seconds))}</span></div>`;
+  const open = `<section class="pgroup" style="${hueVars(group.project)}">`;
+  if (!entry) return `${open}${head}${rawHtml(group)}</section>`;
+
+  const key = `${dayKey}|${group.project}`;
+  const shown = openGroups.has(key);
+  const bullets = (entry.bullets || []).filter(text => String(text || '').trim());
+  const body = (entry.headline ? `<p class="phl">${headlineHtml(entry.headline, entry.mark)}</p>` : '') +
+    (bullets.length ? `<ul class="pbul">${bullets.map(text => `<li>${esc(text)}</li>`).join('')}</ul>` : '');
+  const count = rawCount(group);
+  const toggle = count
+    ? `<button type="button" class="more" data-group="${esc(key)}">` +
+      `${shown ? '收起原始紀錄' : `原始紀錄 ${count} 條`}</button>`
+    : '';
+  return `${open}${head}${body}${toggle}${shown ? `<div class="raw">${rawHtml(group)}</div>` : ''}</section>`;
 }
 
 function detailHtml(date, day) {
@@ -452,7 +474,9 @@ function detailHtml(date, day) {
     (projects.size ? ` · ${projects.size} 個專案` : '');
   const headline = day.headline
     ? `<p class="hl">${headlineHtml(day.headline, day.mark)}</p>` : '';
-  const groups = dayGroups(day).map(group => groupHtml(group, ymd(date))).join('');
+  const entries = new Map((day.summary || []).map(entry => [entry.project, entry]));
+  const groups = dayGroups(day)
+    .map(group => groupHtml(group, ymd(date), entries.get(group.project))).join('');
   return '<section class="detail"><div class="head">' +
     `<span class="d">${date.getDate()}</span><span class="wk">${esc(label)}</span>` +
     `<span class="tt">${summary}</span></div>${headline}` +
@@ -509,10 +533,15 @@ function renderWeekly(route, days) {
     if (key === expanded) classes.push('on');
     const time = day ? fmtDuration(day.seconds) : '';
     // 格子是 <button>，裡面只能放 phrasing content，所以用 span 不用 p。
+    const lines = (day && day.summary || []).slice(0, 3).map(entry =>
+      '<span class="pline">' +
+      `<span class="pn">${esc(entry.project)}</span>` +
+      `${headlineHtml(entry.headline, entry.mark)}</span>`).join('');
     const body = day
-      ? (day.headline
-        ? `<span class="hl">${headlineHtml(day.headline, day.mark)}</span>`
-        : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
+      ? (lines ? `<span class="plines">${lines}</span>`
+        : day.headline
+          ? `<span class="hl">${headlineHtml(day.headline, day.mark)}</span>`
+          : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
       : '<span class="rest">—</span>';
     return `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}"` +
       ` aria-pressed="${key === expanded}">` +
@@ -544,7 +573,9 @@ function renderMonthly(route, days) {
     const classes = ['mc'];
     if (key === today) classes.push('today');
     const time = day ? `<span class="time">${esc(fmtDuration(day.seconds))}</span>` : '';
-    const line = day && day.headline ? `<span class="one">${esc(day.headline)}</span>` : '';
+    const first = day && day.summary && day.summary.length ? day.summary[0].headline : null;
+    const text = first || (day && day.headline) || '';
+    const line = text ? `<span class="one">${esc(text)}</span>` : '';
     cells += `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}">` +
       `<span class="n">${dayOfMonth}</span>${time}${line}</button>`;
   }

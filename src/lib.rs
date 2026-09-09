@@ -543,10 +543,16 @@ pub struct JournalDay {
     /// Local calendar day, YYYY-MM-DD.
     pub date: String,
     pub seconds: i64,
+    /// One sentence for the whole day. Derived by joining the summary's project
+    /// headlines once there is one, built from the day's bullets until then.
     pub headline: String,
     /// The phrase the page highlights inside `headline`; always a substring of
     /// it. None until a summary has been written for this day.
     pub mark: Option<String>,
+    /// The day summarized project by project, or None when no summary has been
+    /// built for it yet — which is what tells the page to fall back rather than
+    /// render an empty one.
+    pub summary: Option<Vec<ProjectSummary>>,
     pub tasks: Vec<JournalTask>,
 }
 
@@ -568,10 +574,6 @@ pub struct JournalTask {
 pub struct JournalItem {
     pub at: Option<DateTime<Utc>>,
     pub text: String,
-    /// Whether the summarizer thought a reader must see this one. None means no
-    /// summary has run for the day yet, which is a different thing from "the
-    /// model looked at it and passed" — the page shows the two differently.
-    pub important: Option<bool>,
 }
 
 /// A task with everything the day loop needs already read off disk: heartbeats
@@ -651,6 +653,7 @@ pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
                 seconds: day_tasks.iter().map(|task| task.seconds).sum(),
                 headline: day_headline(&day_tasks),
                 mark: None,
+                summary: None,
                 tasks: day_tasks,
             };
             apply_summary(store, &mut day);
@@ -677,7 +680,6 @@ fn day_items(task: &Task) -> Vec<(String, JournalItem)> {
                 JournalItem {
                     at,
                     text: detail.text().to_owned(),
-                    important: None,
                 },
             )
         })
@@ -706,36 +708,75 @@ fn day_headline(tasks: &[JournalTask]) -> String {
 /// purpose: this runs from every backup, twice a day, for every day that moved.
 const SUMMARY_MODEL: &str = "gemini-3.8-flash-low";
 
-/// Handed to the summarizer so the answer arrives as fields instead of prose.
-const SUMMARY_SCHEMA: &str = r#"{"type":"object","properties":{"headline":{"type":"string"},"mark":{"type":"string"},"picks":{"type":"array","items":{"type":"object","properties":{"task":{"type":"string"},"item":{"type":"integer"}},"required":["task","item"]}}},"required":["headline","mark","picks"]}"#;
+/// The cache contract this build writes. A cache stamped with anything else is
+/// stale however well its hash matches, so upgrading `aw` quietly regenerates
+/// every day on the next build instead of serving summaries written to an
+/// older shape.
+const SUMMARY_VERSION: u32 = 2;
 
-/// The day's material is appended to this. The 「先寫 headline 再從裡面剪 mark」
-/// wording is load-bearing: told only that `mark` must appear in `headline`,
-/// the model copies a phrase out of the material instead and the substring rule
-/// throws it away.
+/// How many bullets a project may contribute to one day. Three is the point
+/// where a day still reads as a summary rather than as the log it replaces.
+const MAX_BULLETS: usize = 3;
+
+/// Handed to the summarizer so the answer arrives as fields instead of prose.
+/// Mirrors `ProjectSummary`; `aw` adds the version, hash and provenance itself.
+const SUMMARY_SCHEMA: &str = r#"{"type":"object","properties":{"projects":{"type":"array","items":{"type":"object","properties":{"project":{"type":"string"},"headline":{"type":"string"},"mark":{"type":"string"},"bullets":{"type":"array","items":{"type":"string"}}},"required":["project","headline","mark","bullets"]}}},"required":["projects"]}"#;
+
+/// The day's material is appended to this. Two pieces of wording are
+/// load-bearing. 「先寫好 headline 再從裡面剪 mark」: told only that `mark` must
+/// appear in `headline`, the model cuts a phrase out of the material instead
+/// and the substring rule throws it away. And the banned-process paragraph
+/// carries a named counter-example, because a list of forbidden words alone
+/// still produced 「把 master 的某個 branch deploy 到 production」 — a sentence
+/// about how work was shipped, not about what was built.
 const JOURNAL_PROMPT: &str = "你是一個開發者工作日誌的摘要助手。下面是某一天實際完成的工作紀錄。\n\
      \n\
-     請只根據材料輸出 JSON：\n\
-     - headline：一句繁體中文，60 字以內，說「這一天做出了什麼結果」。不要寫日期，不要寫「今天」。\n\
-     - mark：先寫好 headline，再從「你剛剛寫的那句 headline」裡剪下最重要的一小段，原字不差地照抄。\
-     不要從材料剪字，剪出來的字一定要能在 headline 裡用字串搜尋找到。\n\
-     - picks：讀者非看不可的項目，用 {\"task\":\"<任務編號>\",\"item\":<材料裡的編號>} 表示；\
-     例行或瑣碎的項目不要列。\n\
+     請「每個專案各自總結」，輸出 JSON 的 projects 陣列。專案名稱必須照抄材料裡中括號 [] 內的名字，\
+     不可以自己發明專案，也不可以合併兩個專案。\n\
      \n\
-     規則：只寫材料裡有的事，不要推測。禁止過程性字眼：合併、測試通過、部署步驟、commit、PR、rebase。\n\
+     每個專案：\n\
+     - headline：一句繁體中文，40 字以內，說這個專案「做出了什麼功能、修好了什麼問題、\
+     決定了什麼重要的事」。\n\
+     - mark：先寫好 headline，再從「你剛剛寫的那句 headline」裡剪下最重要的一小段片語，原字不差地照抄；\
+     剪出來的字一定要能在 headline 裡用字串搜尋找到。不要從材料剪字。\n\
+     - bullets：0 到 3 條，寫給想多看一點的人；每條 50 字以內，一條講一個重要成果。\
+     挑重要的寫，不重要的直接略過，寧缺勿濫。\n\
+     \n\
+     【絕對禁止】把「過程」當成句子的主體：部署、上 production、merge、branch、commit、發版、版本號、\
+     CI、跑測試、測試通過、開 PR。\n\
+     反例（這種句子完全不該出現）：「把 master 的某個 branch deploy 到 production」。\n\
+     要寫的是「做出了什麼、修好了什麼、決定了什麼」，不是「怎麼把它送出去的」。\n\
+     \n\
+     其他規則：只寫材料裡有的事，不要推測。沒有重要成果的專案就不要放進 projects。\
+     不要寫日期，不要寫「今天」。\n\
      \n\
      材料：\n";
+
+/// One project's share of one day — the unit the diary actually renders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    /// Spelled the way the store spells it, not the way the model typed it, so
+    /// the page can line a summary up with the day's tasks.
+    pub project: String,
+    pub headline: String,
+    /// Always a verbatim substring of this project's `headline`, or None.
+    #[serde(default)]
+    pub mark: Option<String>,
+    /// At most `MAX_BULLETS` distilled outcomes. Never the raw work log.
+    #[serde(default)]
+    pub bullets: Vec<String>,
+}
 
 /// One day's summary, cached beside the store so the diary never pays for a
 /// model call to render a page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalSummary {
-    pub headline: String,
-    /// Always a substring of `headline` — validated before it is written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mark: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub picks: Vec<JournalPick>,
+    /// `SUMMARY_VERSION` when written. Defaulted on read so a cache from an
+    /// older `aw` still parses — just far enough to be recognised as stale.
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub projects: Vec<ProjectSummary>,
     /// Fingerprint of the material this describes. A cache whose hash no longer
     /// matches the day is stale and is ignored until it is rebuilt.
     pub input_hash: String,
@@ -744,22 +785,29 @@ pub struct JournalSummary {
     pub command: String,
 }
 
-/// One item the summarizer thought a reader must see.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JournalPick {
-    pub task: String,
-    /// Index into that task's items *for that day*, as numbered in the material.
-    pub item: usize,
+impl JournalSummary {
+    /// Whether this cache may still be served: written to the contract the code
+    /// now speaks, about material that has not moved since.
+    fn is_current(&self, material_hash: &str) -> bool {
+        self.version == SUMMARY_VERSION && self.input_hash == material_hash
+    }
 }
 
 /// What the model answers with, before any of it is believed.
 #[derive(Debug, Clone, Deserialize)]
 struct SummaryDraft {
+    #[serde(default)]
+    projects: Vec<ProjectDraft>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ProjectDraft {
+    project: String,
     headline: String,
     #[serde(default)]
     mark: Option<String>,
     #[serde(default)]
-    picks: Vec<JournalPick>,
+    bullets: Vec<String>,
 }
 
 /// How day summaries get written. `AW_SUMMARIZER` overrides the default with
@@ -881,60 +929,100 @@ fn material_hash(material: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// Overlay a day's cached summary, but only while it still describes this exact
-/// material. A missing or stale cache leaves the headline built from the
-/// bullets and every `important` at None.
+/// Overlay a day's cached summary, but only while that cache is one this code
+/// still speaks and still describes this exact material. Anything else leaves
+/// the day exactly as the bullets built it, with `summary` at None so the page
+/// knows to fall back rather than render an empty summary.
 fn apply_summary(store: &Store, day: &mut JournalDay) {
     let Some(summary) = store.journal_summary(&day.date) else {
         return;
     };
-    if summary.input_hash != material_hash(&day_material(day)) {
+    if !summary.is_current(&material_hash(&day_material(day))) {
         return;
     }
-    day.headline = summary.headline;
-    day.mark = summary.mark;
-    for task in &mut day.tasks {
-        for (index, item) in task.items.iter_mut().enumerate() {
-            item.important = Some(
-                summary
-                    .picks
-                    .iter()
-                    .any(|pick| pick.task == task.id && pick.item == index),
-            );
-        }
-    }
+    day.headline = derived_headline(&summary.projects);
+    // The day-level mark is the leading project's, kept only while the derived
+    // sentence really contains it — joining can strip the punctuation a mark
+    // was cut with.
+    day.mark = summary
+        .projects
+        .first()
+        .and_then(|project| project.mark.clone())
+        .filter(|mark| day.headline.contains(mark.as_str()));
+    day.summary = Some(summary.projects);
 }
 
-/// Keep only what the page can trust: a headline, a mark that really occurs
-/// inside it, and picks that point at items the day actually has. A model that
-/// breaks one of those rules loses that field, not the whole summary.
+/// The one-sentence version of a summarized day, for the callers that want a
+/// day at a glance: every project's headline in order, punctuated once.
+fn derived_headline(projects: &[ProjectSummary]) -> String {
+    let clauses: Vec<&str> = projects
+        .iter()
+        .map(|project| project.headline.trim().trim_end_matches('。').trim_end())
+        .filter(|clause| !clause.is_empty())
+        .collect();
+    if clauses.is_empty() {
+        return String::new();
+    }
+    format!("{}。", clauses.join("；"))
+}
+
+/// Keep only what the page can trust: projects that are really in the day, a
+/// headline for each, a mark that verbatim occurs inside that headline, and at
+/// most three bullets. A model that breaks one rule loses that field or that
+/// project, never the whole day.
 fn validated_summary(
     draft: SummaryDraft,
     day: &JournalDay,
     input_hash: String,
     command: String,
 ) -> Option<JournalSummary> {
-    let headline = draft.headline.trim().to_owned();
-    if headline.is_empty() {
+    let mut projects: Vec<ProjectSummary> = Vec::new();
+    for project in draft.projects {
+        let name = project.project.trim();
+        // A project the model invented names work that did not happen, which is
+        // the one failure a reader could not catch. The store's own spelling
+        // wins so the page can match a summary to the day's tasks.
+        let Some(known) = day
+            .tasks
+            .iter()
+            .find(|task| task.project.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        if projects
+            .iter()
+            .any(|kept| kept.project.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let headline = project.headline.trim().to_owned();
+        if headline.is_empty() {
+            continue;
+        }
+        let mark = project
+            .mark
+            .map(|mark| mark.trim().to_owned())
+            .filter(|mark| !mark.is_empty() && headline.contains(mark.as_str()));
+        let bullets: Vec<String> = project
+            .bullets
+            .into_iter()
+            .map(|bullet| bullet.trim().to_owned())
+            .filter(|bullet| !bullet.is_empty())
+            .take(MAX_BULLETS)
+            .collect();
+        projects.push(ProjectSummary {
+            project: known.project.clone(),
+            headline,
+            mark,
+            bullets,
+        });
+    }
+    if projects.is_empty() {
         return None;
     }
-    let mark = draft
-        .mark
-        .map(|mark| mark.trim().to_owned())
-        .filter(|mark| !mark.is_empty() && headline.contains(mark.as_str()));
-    let picks = draft
-        .picks
-        .into_iter()
-        .filter(|pick| {
-            day.tasks
-                .iter()
-                .any(|task| task.id == pick.task && pick.item < task.items.len())
-        })
-        .collect();
     Some(JournalSummary {
-        headline,
-        mark,
-        picks,
+        version: SUMMARY_VERSION,
+        projects,
         input_hash,
         generated_at: Utc::now(),
         command,
@@ -989,9 +1077,11 @@ pub fn build_journal(
                 continue;
             }
             let hash = material_hash(&day_material(&day));
+            // Through `is_current`, so a cache written to an older contract is
+            // rebuilt on the next ordinary run rather than waiting for --force.
             let fresh = store
                 .journal_summary(&day.date)
-                .is_some_and(|cached| cached.input_hash == hash);
+                .is_some_and(|cached| cached.is_current(&hash));
             if fresh && !options.force {
                 continue;
             }
@@ -1010,12 +1100,12 @@ pub fn build_journal(
             let Some(summary) = validated_summary(draft, &day, hash, summarizer.label.clone())
             else {
                 build.warnings.push(format!(
-                    "journal {} skipped: the summarizer returned no headline",
+                    "journal {} skipped: the summarizer named no project this day has",
                     day.date
                 ));
                 continue;
             };
-            let headline = summary.headline.clone();
+            let headline = derived_headline(&summary.projects);
             store.save_journal_summary(&day.date, &summary)?;
             build
                 .written
@@ -2943,7 +3033,10 @@ mod tests {
         let directory = tempdir().unwrap();
         let store = Store::new(directory.path());
         let stubs = tempdir().unwrap();
-        let summarizer = answering_summarizer(stubs.path(), r#"{"headline":"做了一些事"}"#);
+        let summarizer = answering_summarizer(
+            stubs.path(),
+            r#"{"projects":[{"project":"demo","headline":"做了一些事","mark":"做了","bullets":[]}]}"#,
+        );
         store.record_ping("AW-0001", 1000).unwrap();
 
         let first = backup_store_with(&store, &summarizer).unwrap();
@@ -3025,7 +3118,7 @@ mod tests {
         let stubs = tempdir().unwrap();
         let report = backup_store_with(
             &store,
-            &answering_summarizer(stubs.path(), r#"{"headline":"做了一些事"}"#),
+            &answering_summarizer(stubs.path(), r#"{"projects":[{"project":"demo","headline":"做了一些事","mark":"做了","bullets":[]}]}"#),
         )
         .unwrap();
 
@@ -3068,7 +3161,7 @@ mod tests {
         let stubs = tempdir().unwrap();
         let report = backup_store_with(
             &store,
-            &answering_summarizer(stubs.path(), r#"{"headline":"做了一些事"}"#),
+            &answering_summarizer(stubs.path(), r#"{"projects":[{"project":"demo","headline":"做了一些事","mark":"做了","bullets":[]}]}"#),
         )
         .unwrap();
 
@@ -3623,7 +3716,6 @@ mod tests {
                 .map(|text| JournalItem {
                     at: None,
                     text: (*text).to_owned(),
-                    important: None,
                 })
                 .collect(),
         }
@@ -3747,6 +3839,7 @@ mod tests {
             seconds: tasks.iter().map(|task| task.seconds).sum(),
             headline: day_headline(&tasks),
             mark: None,
+            summary: None,
             tasks,
         }
     }
@@ -3807,65 +3900,121 @@ mod tests {
         );
     }
 
+    /// One project's answer, as the model would hand it over.
+    fn project_draft(
+        project: &str,
+        headline: &str,
+        mark: Option<&str>,
+        bullets: &[&str],
+    ) -> ProjectDraft {
+        ProjectDraft {
+            project: project.to_owned(),
+            headline: headline.to_owned(),
+            mark: mark.map(str::to_owned),
+            bullets: bullets.iter().map(|bullet| (*bullet).to_owned()).collect(),
+        }
+    }
+
     #[test]
     fn validation_keeps_only_the_parts_of_a_summary_the_page_can_trust() {
-        let day = journal_day(
-            "2026-09-09",
-            vec![journal_task(
-                "AW-0001",
-                300,
-                &["把四捨五入移到總計之後", "補上迴歸測試"],
-            )],
-        );
-        let draft = |mark: Option<&str>, picks: Vec<(&str, usize)>| SummaryDraft {
-            headline: "  修好發票四捨五入，發票不再少一元  ".to_owned(),
-            mark: mark.map(str::to_owned),
-            picks: picks
-                .into_iter()
-                .map(|(task, item)| JournalPick {
-                    task: task.to_owned(),
-                    item,
-                })
-                .collect(),
+        let mut clinic = journal_task("AW-0001", 300, &["把四捨五入移到總計之後"]);
+        clinic.project = "ClinicBase".to_owned();
+        let mut landtop = journal_task("AW-0002", 100, &["把設定搬到 config"]);
+        landtop.project = "Landtop".to_owned();
+        let day = journal_day("2026-09-09", vec![clinic, landtop]);
+        let build = |projects: Vec<ProjectDraft>| {
+            validated_summary(
+                SummaryDraft { projects },
+                &day,
+                "hash".to_owned(),
+                "stub".to_owned(),
+            )
         };
-        let build =
-            |draft| validated_summary(draft, &day, "hash".to_owned(), "stub".to_owned()).unwrap();
 
-        // A mark cut from the headline survives; the headline itself is trimmed.
-        let kept = build(draft(Some("發票不再少一元"), Vec::new()));
-        assert_eq!(kept.headline, "修好發票四捨五入，發票不再少一元");
-        assert_eq!(kept.mark.as_deref(), Some("發票不再少一元"));
+        let kept = build(vec![project_draft(
+            // The store's spelling wins over the model's, so the page can line
+            // a summary up with the day's tasks.
+            "clinicbase",
+            "  修好發票四捨五入，發票不再少一元  ",
+            Some("發票不再少一元"),
+            &["把四捨五入移到總計之後", "  ", "補上迴歸測試", "還有第四條"],
+        )])
+        .unwrap();
+        assert_eq!(kept.version, SUMMARY_VERSION);
+        assert_eq!(kept.projects.len(), 1);
+        assert_eq!(kept.projects[0].project, "ClinicBase");
+        assert_eq!(
+            kept.projects[0].headline,
+            "修好發票四捨五入，發票不再少一元"
+        );
+        assert_eq!(kept.projects[0].mark.as_deref(), Some("發票不再少一元"));
+        // Blank bullets are dropped and the rest capped, so a day stays a
+        // summary instead of turning back into the log it replaces.
+        assert_eq!(
+            kept.projects[0].bullets,
+            vec!["把四捨五入移到總計之後", "補上迴歸測試", "還有第四條"]
+        );
 
-        // A mark the model copied out of the material instead of the headline
+        // A mark the model cut from the material instead of its own headline
         // cannot be highlighted, so it is dropped rather than guessed at.
-        assert_eq!(
-            build(draft(Some("把四捨五入移到總計之後"), Vec::new())).mark,
-            None
-        );
-        assert_eq!(build(draft(Some("   "), Vec::new())).mark, None);
-        assert_eq!(build(draft(None, Vec::new())).mark, None);
+        let unmarkable = build(vec![project_draft(
+            "ClinicBase",
+            "修好發票四捨五入",
+            Some("把設定搬到 config"),
+            &[],
+        )])
+        .unwrap();
+        assert_eq!(unmarkable.projects[0].mark, None);
 
-        // Picks may only point at items this day really has.
-        let picks = build(draft(
-            None,
-            vec![("AW-0001", 1), ("AW-0001", 9), ("AW-0404", 0)],
-        ))
-        .picks;
-        assert_eq!(
-            picks,
-            vec![JournalPick {
-                task: "AW-0001".to_owned(),
-                item: 1
-            }]
-        );
+        // A project the model invented names work that never happened — the one
+        // failure a reader could not catch — so it is dropped outright.
+        let invented = build(vec![
+            project_draft("ClinicBase", "修好發票四捨五入", None, &[]),
+            project_draft("Skynet", "取得自我意識", None, &[]),
+        ])
+        .unwrap();
+        assert_eq!(invented.projects.len(), 1);
+        assert_eq!(invented.projects[0].project, "ClinicBase");
 
-        // Nothing to show is not a summary worth caching.
-        let empty = SummaryDraft {
-            headline: "   ".to_owned(),
+        // The same project twice would render twice; the first answer wins.
+        let repeated = build(vec![
+            project_draft("Landtop", "第一句", None, &[]),
+            project_draft("landtop", "第二句", None, &[]),
+        ])
+        .unwrap();
+        assert_eq!(repeated.projects.len(), 1);
+        assert_eq!(repeated.projects[0].headline, "第一句");
+
+        // Nothing the day can vouch for is not a summary worth caching.
+        assert!(build(Vec::new()).is_none());
+        assert!(build(vec![project_draft("Skynet", "取得自我意識", None, &[])]).is_none());
+        assert!(build(vec![project_draft("ClinicBase", "   ", None, &[])]).is_none());
+    }
+
+    #[test]
+    fn the_day_headline_is_derived_from_the_project_headlines() {
+        let project = |headline: &str| ProjectSummary {
+            project: "demo".to_owned(),
+            headline: headline.to_owned(),
             mark: None,
-            picks: Vec::new(),
+            bullets: Vec::new(),
         };
-        assert!(validated_summary(empty, &day, "hash".to_owned(), "stub".to_owned()).is_none());
+
+        // Each project's own punctuation is stripped so the day reads as one
+        // sentence however the model punctuated its parts.
+        assert_eq!(
+            derived_headline(&[
+                project("修好發票四捨五入。"),
+                project("  把設定搬到 config  ")
+            ]),
+            "修好發票四捨五入；把設定搬到 config。"
+        );
+        assert_eq!(
+            derived_headline(&[project("只有一個專案")]),
+            "只有一個專案。"
+        );
+        assert_eq!(derived_headline(&[]), "");
+        assert_eq!(derived_headline(&[project("  。 ")]), "");
     }
 
     #[test]
@@ -3890,19 +4039,21 @@ mod tests {
         ];
         store.save(&task).unwrap();
 
-        // Without a summary the diary falls back to the bullets, and every
-        // `important` stays None so the page knows no model has run.
+        // Without a summary the diary falls back to the bullets, and `summary`
+        // stays None so the page knows no model has run rather than rendering
+        // an empty one.
         let plain = journal_month(&store, &month).unwrap();
         assert_eq!(plain[0].headline, "把四捨五入移到總計之後。");
         assert_eq!(plain[0].mark, None);
-        assert_eq!(plain[0].tasks[0].items[0].important, None);
+        assert_eq!(plain[0].summary, None);
 
         let summary = JournalSummary {
-            headline: "修好發票四捨五入，發票不再少一元".to_owned(),
-            mark: Some("發票不再少一元".to_owned()),
-            picks: vec![JournalPick {
-                task: "AW-0001".to_owned(),
-                item: 0,
+            version: SUMMARY_VERSION,
+            projects: vec![ProjectSummary {
+                project: "ClinicBase".to_owned(),
+                headline: "修好發票四捨五入，發票不再少一元".to_owned(),
+                mark: Some("發票不再少一元".to_owned()),
+                bullets: vec!["把四捨五入移到總計之後".to_owned()],
             }],
             input_hash: material_hash(&day_material(&plain[0])),
             generated_at: Utc::now(),
@@ -3911,24 +4062,89 @@ mod tests {
         store.save_journal_summary(&date, &summary).unwrap();
 
         let summarized = journal_month(&store, &month).unwrap();
-        assert_eq!(summarized[0].headline, "修好發票四捨五入，發票不再少一元");
+        let projects = summarized[0].summary.as_ref().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].project, "ClinicBase");
+        assert_eq!(projects[0].bullets, vec!["把四捨五入移到總計之後"]);
+        // The day-level pair stays populated for the callers that want a day at
+        // a glance, derived from the projects rather than stored twice.
+        assert_eq!(summarized[0].headline, "修好發票四捨五入，發票不再少一元。");
         assert_eq!(summarized[0].mark.as_deref(), Some("發票不再少一元"));
-        // Picked items are important, the rest were seen and passed over — the
-        // page collapses those instead of hiding an un-summarized day.
-        assert_eq!(summarized[0].tasks[0].items[0].important, Some(true));
-        assert_eq!(summarized[0].tasks[0].items[1].important, Some(false));
 
         // A summary of material that has since changed describes a day that no
         // longer exists, so it is ignored until the next build replaces it.
         let stale = JournalSummary {
             input_hash: "0000000000000000".to_owned(),
-            ..summary
+            ..summary.clone()
         };
         store.save_journal_summary(&date, &stale).unwrap();
         let fallen_back = journal_month(&store, &month).unwrap();
         assert_eq!(fallen_back[0].headline, "把四捨五入移到總計之後。");
         assert_eq!(fallen_back[0].mark, None);
-        assert_eq!(fallen_back[0].tasks[0].items[0].important, None);
+        assert_eq!(fallen_back[0].summary, None);
+
+        // So does a summary written by an older `aw`: the hash may still match
+        // the day, but the shape behind it is not one this code serves.
+        let previous = JournalSummary {
+            version: SUMMARY_VERSION - 1,
+            ..summary
+        };
+        store.save_journal_summary(&date, &previous).unwrap();
+        let outdated = journal_month(&store, &month).unwrap();
+        assert_eq!(outdated[0].headline, "把四捨五入移到總計之後。");
+        assert_eq!(outdated[0].summary, None);
+    }
+
+    #[test]
+    fn a_v1_cache_is_read_only_far_enough_to_know_it_must_be_rebuilt() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let stubs = tempdir().unwrap();
+        let mut task = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
+        task.state = State::Working;
+        task.details = vec![Detail::now("把四捨五入移到總計之後".to_owned())];
+        store.save(&task).unwrap();
+        let today = local_date(Utc::now());
+        let month = chrono::Local::now().format("%Y-%m").to_string();
+
+        // Exactly what v1 wrote: a day-level headline, picks, and no version.
+        let material = material_hash(&day_material(&journal_month(&store, &month).unwrap()[0]));
+        fs::create_dir_all(directory.path().join("journal")).unwrap();
+        fs::write(
+            directory
+                .path()
+                .join("journal")
+                .join(format!("{today}.json")),
+            format!(
+                r#"{{"headline":"舊格式的一句話","mark":"舊格式",
+                    "picks":[{{"task":"AW-0001","item":0}}],
+                    "input_hash":"{material}","generated_at":"2026-09-08T02:30:00Z",
+                    "command":"agy"}}"#
+            ),
+        )
+        .unwrap();
+
+        // Its hash still matches the day, so only the version can save the page
+        // from rendering a summary in a shape it no longer understands.
+        let days = journal_month(&store, &month).unwrap();
+        assert_eq!(days[0].headline, "把四捨五入移到總計之後。");
+        assert_eq!(days[0].summary, None);
+
+        // And the next ordinary build replaces it — no --force needed.
+        let rebuilt = build_journal(
+            &store,
+            &JournalBuildOptions::default(),
+            &answering_summarizer(
+                stubs.path(),
+                r#"{"projects":[{"project":"ClinicBase","headline":"修好發票四捨五入","mark":"發票","bullets":[]}]}"#,
+            ),
+        )
+        .unwrap();
+        assert_eq!(rebuilt.written.len(), 1, "{rebuilt:?}");
+        assert_eq!(
+            store.journal_summary(&today).unwrap().version,
+            SUMMARY_VERSION
+        );
     }
 
     #[test]
@@ -3951,7 +4167,7 @@ mod tests {
         let stubs = tempdir().unwrap();
         let summarizer = answering_summarizer(
             stubs.path(),
-            r#"{"headline":"修好發票四捨五入，發票不再少一元","mark":"發票不再少一元","picks":[{"task":"AW-0001","item":0}]}"#,
+            r#"{"projects":[{"project":"ClinicBase","headline":"修好發票四捨五入，發票不再少一元","mark":"發票不再少一元","bullets":["把四捨五入移到總計之後"]}]}"#,
         );
         // Today, so the default scope (this month) covers it.
         let mut task = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
@@ -3964,11 +4180,16 @@ mod tests {
 
         assert_eq!(
             first.written,
-            vec![format!("journal {today}: 修好發票四捨五入，發票不再少一元")]
+            vec![format!(
+                "journal {today}: 修好發票四捨五入，發票不再少一元。"
+            )]
         );
         assert!(first.warnings.is_empty(), "{:?}", first.warnings);
         let cached = store.journal_summary(&today).unwrap();
-        assert_eq!(cached.mark.as_deref(), Some("發票不再少一元"));
+        assert_eq!(cached.version, SUMMARY_VERSION);
+        assert_eq!(cached.projects[0].project, "ClinicBase");
+        assert_eq!(cached.projects[0].mark.as_deref(), Some("發票不再少一元"));
+        assert_eq!(cached.projects[0].bullets, vec!["把四捨五入移到總計之後"]);
         assert_eq!(cached.command, summarizer.label);
         // The prompt really is handed over as the summarizer's last argument,
         // and it carries the day's material rather than a summary of it.
@@ -4008,10 +4229,15 @@ mod tests {
         let rebuilt = build_journal(&store, &JournalBuildOptions::default(), &summarizer).unwrap();
         assert_eq!(rebuilt.written.len(), 1);
 
-        // And the diary now reads the summary instead of the bullets.
+        // And the diary now reads the summary instead of the bullets: the
+        // distilled bullets, not the raw work log they were made from.
         let month = chrono::Local::now().format("%Y-%m").to_string();
         let days = journal_month(&store, &month).unwrap();
-        assert_eq!(days[0].headline, "修好發票四捨五入，發票不再少一元");
+        assert_eq!(days[0].headline, "修好發票四捨五入，發票不再少一元。");
+        let projects = days[0].summary.as_ref().unwrap();
+        assert_eq!(projects[0].project, "ClinicBase");
+        assert_eq!(projects[0].bullets, vec!["把四捨五入移到總計之後"]);
+        assert_eq!(days[0].tasks[0].items.len(), 2);
     }
 
     #[test]

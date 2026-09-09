@@ -498,10 +498,17 @@ mod tests {
         assert_eq!(days[0]["tasks"][0]["project"], "ClinicBase");
         assert_eq!(days[0]["tasks"][0]["done_today"], true);
         assert_eq!(days[0]["tasks"][0]["state"], "done");
-        // No summary has been built for this day, so the page is told "no LLM
-        // pass yet" rather than "the model passed this item over".
+        // No summary has been built for this day, so the page is told to fall
+        // back to the bullets rather than render an empty summary.
         assert!(days[0]["mark"].is_null());
-        assert!(days[0]["tasks"][0]["items"][0]["important"].is_null());
+        assert!(days[0]["summary"].is_null());
+        // Per-item importance is gone: the summary carries the distilled
+        // bullets now, and the raw items are just the record behind them.
+        assert!(
+            days[0]["tasks"][0]["items"][0].get("important").is_none(),
+            "{}",
+            days[0]["tasks"][0]["items"][0]
+        );
         assert_eq!(
             days[0]["tasks"][0]["items"][0]["text"],
             "修好發票四捨五入。"
