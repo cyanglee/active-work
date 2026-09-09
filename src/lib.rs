@@ -463,6 +463,14 @@ pub const KICK_DEBOUNCE_SECONDS: i64 = 60;
 /// up by hand — the backup is the only thing that runs on its own, so it does.
 const STALE_TASK_DAYS: i64 = 5;
 
+/// The bullet the unattended sweep leaves on a task it closed. It records that
+/// nobody touched the task, which is the opposite of work — so the diary has to
+/// recognise it and refuse to read it as something that happened. One
+/// definition, shared by the sweep that writes it and the diary that skips it.
+fn auto_close_note() -> String {
+    format!("超過 {STALE_TASK_DAYS} 天沒有更新，備份時自動結案")
+}
+
 /// Merge heartbeats into worked time: the sum of gaps between consecutive
 /// pings that are close enough to count as continuous work. Isolated pings
 /// contribute nothing — better to undercount a blip than invent time.
@@ -582,7 +590,17 @@ pub struct JournalItem {
 struct DayCandidate<'a> {
     task: &'a Task,
     pings: Vec<i64>,
-    items: Vec<(String, JournalItem)>,
+    bullets: Vec<DayBullet>,
+}
+
+/// One work-log bullet, filed under the local day the diary should show it on.
+struct DayBullet {
+    day: String,
+    item: JournalItem,
+    /// Whether this bullet is evidence the task was worked on that day. Only a
+    /// timestamped one is; an untimed bullet merely rides on the day the task
+    /// happened to be last written.
+    proves_work: bool,
 }
 
 /// The diary for one month: every local day that has work recorded against it,
@@ -597,7 +615,7 @@ pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
             Ok(DayCandidate {
                 task,
                 pings: store.pings(&task.id)?,
-                items: day_items(task),
+                bullets: day_items(task),
             })
         })
         .collect::<Result<_>>()?;
@@ -621,15 +639,19 @@ pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
                 .copied()
                 .filter(|ping| *ping >= day_start && *ping < day_end)
                 .collect();
-            let items: Vec<JournalItem> = candidate
-                .items
+            let bullets: Vec<&DayBullet> = candidate
+                .bullets
                 .iter()
-                .filter(|(day, _)| *day == key)
-                .map(|(_, item)| item.clone())
+                .filter(|bullet| bullet.day == key)
                 .collect();
-            if pings.is_empty() && items.is_empty() {
+            // A task belongs to a day only when something proves it was worked
+            // on then: a heartbeat, or a bullet stamped that day. Untimed
+            // bullets ride along once the day is earned, but never earn it.
+            if pings.is_empty() && !bullets.iter().any(|bullet| bullet.proves_work) {
                 continue;
             }
+            let items: Vec<JournalItem> =
+                bullets.iter().map(|bullet| bullet.item.clone()).collect();
             day_tasks.push(JournalTask {
                 id: candidate.task.id.clone(),
                 title: candidate.task.title.clone(),
@@ -666,22 +688,35 @@ pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
     Ok(days)
 }
 
-/// File a task's bullets under local days. A timed bullet knows its own day; an
-/// old untimed one only exists as "by the time the task was last touched", so
-/// it surfaces on the task's update day rather than vanishing from the diary.
-fn day_items(task: &Task) -> Vec<(String, JournalItem)> {
+/// File a task's bullets under local days, marking which ones prove the task
+/// was really worked on that day.
+///
+/// A timed bullet knows its own day and is proof. An old untimed one only
+/// exists as "by the time the task was last touched", so it rides on the task's
+/// update day — but it may not pull a task into a day by itself. The unattended
+/// sweep moves `updated_at` to the day it closes an abandoned task, and every
+/// bullet on a task old enough to be swept predates timestamps; believing them
+/// dumped a whole summer of history into the day the sweep ran and let the
+/// summarizer report it as that day's work.
+///
+/// The sweep's own bookkeeping bullet is dropped outright — it is not work, and
+/// the diary should not show it at all. It stays in the task file and in
+/// `aw time`, which record what happened rather than what was achieved.
+fn day_items(task: &Task) -> Vec<DayBullet> {
+    let auto_close = auto_close_note();
     task.details
         .iter()
+        .filter(|detail| detail.text() != auto_close)
         .map(|detail| {
             let at = detail.at();
-            let day = local_date(at.unwrap_or(task.updated_at));
-            (
-                day,
-                JournalItem {
+            DayBullet {
+                day: local_date(at.unwrap_or(task.updated_at)),
+                item: JournalItem {
                     at,
                     text: detail.text().to_owned(),
                 },
-            )
+                proves_work: at.is_some(),
+            }
         })
         .collect()
 }
@@ -1253,7 +1288,7 @@ fn complete_stale_tasks(
             // bullet under the day the backup closed the task.
             task.details.push(Detail::Timed {
                 at: now,
-                text: format!("超過 {STALE_TASK_DAYS} 天沒有更新，備份時自動結案"),
+                text: auto_close_note(),
             });
             task.updated_at = now;
             Ok(())
@@ -3785,13 +3820,18 @@ mod tests {
                 .unwrap();
         }
 
-        // A task with no heartbeats at all, closed on the second day, whose
-        // only bullet is an untimed one from before timestamps existed.
+        // A task closed on the second day whose only bullet is an untimed one
+        // from before timestamps existed. A single heartbeat is what puts it on
+        // that day — an isolated ping is worth no time, but it is proof the
+        // task was touched, which the untimed bullet alone would not be.
         let mut finished = queued("AW-0002", "ClinicBase", Path::new("/tmp/clinicbase"));
         finished.state = State::Done;
         finished.updated_at = moment(second_midnight + 15 * 3600);
         finished.details = vec![Detail::Plain("把設定搬到 config。".to_owned())];
         store.save(&finished).unwrap();
+        store
+            .record_ping("AW-0002", second_midnight + 15 * 3600)
+            .unwrap();
 
         let days = journal_month(&store, "2026-09").unwrap();
 
@@ -3829,6 +3869,79 @@ mod tests {
         assert!(bad.contains("invalid month"), "{bad}");
         let garbage = journal_month(&store, "nope").unwrap_err().to_string();
         assert!(garbage.contains("month must look like"), "{garbage}");
+    }
+
+    #[test]
+    fn a_task_the_sweep_closed_does_not_become_that_day_of_work() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let swept_at = Utc::now();
+        let today = local_date(swept_at);
+        let month = chrono::Local::now().format("%Y-%m").to_string();
+
+        // Exactly the shape the real store held for AW-0085 and AW-0068: an
+        // August task nobody touched again, closed by the unattended sweep,
+        // which moved `updated_at` to the day it ran. Every bullet predates
+        // timestamps, and there is not one heartbeat on the sweep's day.
+        let mut swept = queued("AW-0085", "broom", Path::new("/tmp/broom"));
+        swept.state = State::Done;
+        swept.updated_at = swept_at;
+        swept.details = vec![
+            Detail::Plain("八月做的第一件事".to_owned()),
+            Detail::Plain("八月做的第二件事".to_owned()),
+            Detail::Timed {
+                at: swept_at,
+                text: auto_close_note(),
+            },
+        ];
+        store.save(&swept).unwrap();
+
+        // A month of somebody else's history must not become today's diary.
+        let days = journal_month(&store, &month).unwrap();
+        assert!(
+            !days.iter().any(|day| day.date == today),
+            "the sweep invented a day of work: {days:?}"
+        );
+
+        // Give it a heartbeat that day and it is back — the untimed bullets
+        // ride along, but the sweep's own bookkeeping bullet never renders.
+        store.record_ping("AW-0085", swept_at.timestamp()).unwrap();
+        let with_work = journal_month(&store, &month).unwrap();
+        let day = with_work
+            .iter()
+            .find(|day| day.date == today)
+            .expect("a pinged task belongs to its day");
+        assert_eq!(day.tasks[0].items.len(), 2);
+        assert!(
+            !day.tasks[0]
+                .items
+                .iter()
+                .any(|item| item.text == auto_close_note()),
+            "{:?}",
+            day.tasks[0].items
+        );
+        // One clause per task, and the sweep's bullet is not a candidate for it.
+        assert_eq!(day.headline, "八月做的第一件事。");
+
+        // Dropping the task from the day changes the material, so a summary
+        // written from the old, wrong day is stale and gets rebuilt rather
+        // than kept describing work that never happened.
+        let mut wrong = journal_task("AW-0085", 0, &["八月做的第一件事", "八月做的第二件事"]);
+        wrong.project = "broom".to_owned();
+        let before_the_fix = material_hash(&day_material(&journal_day(&today, vec![wrong])));
+        let summary = JournalSummary {
+            version: SUMMARY_VERSION,
+            projects: vec![ProjectSummary {
+                project: "broom".to_owned(),
+                headline: "八月的事被寫成今天".to_owned(),
+                mark: None,
+                bullets: Vec::new(),
+            }],
+            input_hash: before_the_fix,
+            generated_at: swept_at,
+            command: "stub".to_owned(),
+        };
+        assert!(!summary.is_current(&material_hash(&day_material(day))));
     }
 
     /// A day carrying one task and its bullets, as journal_month would build it
