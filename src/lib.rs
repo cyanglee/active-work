@@ -146,6 +146,11 @@ pub enum Command {
         #[arg(long, default_value_t = 300)]
         gap: i64,
     },
+    /// Write the day summaries the diary at /diary reads.
+    Journal {
+        #[command(subcommand)]
+        command: JournalCommand,
+    },
     /// Snapshot the whole store into a git repository inside AW_HOME
     /// (initialised on first run) and push when a remote named origin
     /// exists. Designed to be run unattended, e.g. hourly from launchd.
@@ -186,6 +191,24 @@ pub enum Command {
         interval: u64,
         #[arg(long)]
         all: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JournalCommand {
+    /// Summarize every day that has work but no up-to-date summary. Runs from
+    /// `aw backup` too, so it rarely needs to be called by hand.
+    Build {
+        /// One month (YYYY-MM, local time) instead of this month and, just
+        /// after midnight, the one that just ended.
+        #[arg(long)]
+        month: Option<String>,
+        /// One local day (YYYY-MM-DD); wins over --month.
+        #[arg(long)]
+        date: Option<String>,
+        /// Rewrite summaries even when they already describe the day.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -521,6 +544,9 @@ pub struct JournalDay {
     pub date: String,
     pub seconds: i64,
     pub headline: String,
+    /// The phrase the page highlights inside `headline`; always a substring of
+    /// it. None until a summary has been written for this day.
+    pub mark: Option<String>,
     pub tasks: Vec<JournalTask>,
 }
 
@@ -530,6 +556,7 @@ pub struct JournalTask {
     pub id: String,
     pub title: String,
     pub project: String,
+    pub state: State,
     pub agent: Option<String>,
     pub done_today: bool,
     pub seconds: i64,
@@ -541,6 +568,10 @@ pub struct JournalTask {
 pub struct JournalItem {
     pub at: Option<DateTime<Utc>>,
     pub text: String,
+    /// Whether the summarizer thought a reader must see this one. None means no
+    /// summary has run for the day yet, which is a different thing from "the
+    /// model looked at it and passed" — the page shows the two differently.
+    pub important: Option<bool>,
 }
 
 /// A task with everything the day loop needs already read off disk: heartbeats
@@ -601,6 +632,7 @@ pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
                 id: candidate.task.id.clone(),
                 title: candidate.task.title.clone(),
                 project: candidate.task.project.clone(),
+                state: candidate.task.state,
                 agent: candidate.task.agent.clone(),
                 done_today: candidate.task.state == State::Done
                     && local_date(candidate.task.updated_at) == key,
@@ -614,12 +646,15 @@ pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
             // time keep the store's newest-first order and the day is
             // reproducible rather than accidental.
             day_tasks.sort_by(|left, right| right.seconds.cmp(&left.seconds));
-            days.push(JournalDay {
+            let mut day = JournalDay {
                 date: key,
                 seconds: day_tasks.iter().map(|task| task.seconds).sum(),
                 headline: day_headline(&day_tasks),
+                mark: None,
                 tasks: day_tasks,
-            });
+            };
+            apply_summary(store, &mut day);
+            days.push(day);
         }
 
         date = next;
@@ -642,6 +677,7 @@ fn day_items(task: &Task) -> Vec<(String, JournalItem)> {
                 JournalItem {
                     at,
                     text: detail.text().to_owned(),
+                    important: None,
                 },
             )
         })
@@ -666,6 +702,354 @@ fn day_headline(tasks: &[JournalTask]) -> String {
     format!("{}。", clauses.join("；"))
 }
 
+/// The model `aw journal build` asks for a day's headline. Small and cheap on
+/// purpose: this runs from every backup, twice a day, for every day that moved.
+const SUMMARY_MODEL: &str = "gemini-3.8-flash-low";
+
+/// Handed to the summarizer so the answer arrives as fields instead of prose.
+const SUMMARY_SCHEMA: &str = r#"{"type":"object","properties":{"headline":{"type":"string"},"mark":{"type":"string"},"picks":{"type":"array","items":{"type":"object","properties":{"task":{"type":"string"},"item":{"type":"integer"}},"required":["task","item"]}}},"required":["headline","mark","picks"]}"#;
+
+/// The day's material is appended to this. The 「先寫 headline 再從裡面剪 mark」
+/// wording is load-bearing: told only that `mark` must appear in `headline`,
+/// the model copies a phrase out of the material instead and the substring rule
+/// throws it away.
+const JOURNAL_PROMPT: &str = "你是一個開發者工作日誌的摘要助手。下面是某一天實際完成的工作紀錄。\n\
+     \n\
+     請只根據材料輸出 JSON：\n\
+     - headline：一句繁體中文，60 字以內，說「這一天做出了什麼結果」。不要寫日期，不要寫「今天」。\n\
+     - mark：先寫好 headline，再從「你剛剛寫的那句 headline」裡剪下最重要的一小段，原字不差地照抄。\
+     不要從材料剪字，剪出來的字一定要能在 headline 裡用字串搜尋找到。\n\
+     - picks：讀者非看不可的項目，用 {\"task\":\"<任務編號>\",\"item\":<材料裡的編號>} 表示；\
+     例行或瑣碎的項目不要列。\n\
+     \n\
+     規則：只寫材料裡有的事，不要推測。禁止過程性字眼：合併、測試通過、部署步驟、commit、PR、rebase。\n\
+     \n\
+     材料：\n";
+
+/// One day's summary, cached beside the store so the diary never pays for a
+/// model call to render a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalSummary {
+    pub headline: String,
+    /// Always a substring of `headline` — validated before it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<JournalPick>,
+    /// Fingerprint of the material this describes. A cache whose hash no longer
+    /// matches the day is stale and is ignored until it is rebuilt.
+    pub input_hash: String,
+    pub generated_at: DateTime<Utc>,
+    /// What wrote it, so a summary can be traced back to a model.
+    pub command: String,
+}
+
+/// One item the summarizer thought a reader must see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalPick {
+    pub task: String,
+    /// Index into that task's items *for that day*, as numbered in the material.
+    pub item: usize,
+}
+
+/// What the model answers with, before any of it is believed.
+#[derive(Debug, Clone, Deserialize)]
+struct SummaryDraft {
+    headline: String,
+    #[serde(default)]
+    mark: Option<String>,
+    #[serde(default)]
+    picks: Vec<JournalPick>,
+}
+
+/// How day summaries get written. `AW_SUMMARIZER` overrides the default with
+/// any command line — run through `sh -c` with the prompt appended as its last
+/// argument — which is also how the tests stub the model out entirely.
+#[derive(Debug, Clone)]
+pub struct Summarizer {
+    program: String,
+    args: Vec<String>,
+    /// Recorded in the cache; never the prompt, which would bloat every file.
+    label: String,
+}
+
+impl Summarizer {
+    pub fn from_environment() -> Self {
+        match env_nonempty("AW_SUMMARIZER") {
+            Some(command) => Self::from_command_line(&command),
+            None => Self::agy(),
+        }
+    }
+
+    /// Wrap a shell command line. The prompt goes through `"$@"` as a single
+    /// argument, so quotes and newlines in it can never become shell syntax.
+    pub fn from_command_line(command: &str) -> Self {
+        Self {
+            program: "sh".to_owned(),
+            args: vec![
+                "-c".to_owned(),
+                format!("{command} \"$@\""),
+                "sh".to_owned(),
+            ],
+            label: command.to_owned(),
+        }
+    }
+
+    /// The default: Antigravity's CLI in print mode, answering against the
+    /// schema. `--print` swallows the next argument as its prompt, so it has to
+    /// stay last.
+    fn agy() -> Self {
+        Self {
+            program: "agy".to_owned(),
+            args: [
+                "--model",
+                SUMMARY_MODEL,
+                "--output-format",
+                "json",
+                "--json-schema",
+                SUMMARY_SCHEMA,
+                "--print-timeout",
+                "90s",
+                "--print",
+            ]
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect(),
+            label: format!(
+                "agy --model {SUMMARY_MODEL} --output-format json --json-schema <schema> \
+                 --print-timeout 90s --print"
+            ),
+        }
+    }
+
+    fn run(&self, prompt: &str) -> Result<SummaryDraft> {
+        let output = ProcessCommand::new(&self.program)
+            .args(&self.args)
+            .arg(prompt)
+            .output()
+            .with_context(|| format!("could not run {}; is it on PATH?", self.program))?;
+        if !output.status.success() {
+            bail!(
+                "{} exited with {}: {}",
+                self.program,
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        parse_summary(&String::from_utf8_lossy(&output.stdout))
+    }
+}
+
+/// Read a summarizer's stdout. `agy` wraps the model's answer in a report
+/// object whose `structured_output` holds the schema'd fields; a bare JSON
+/// object is taken as-is, which is what makes a one-line script a usable
+/// summarizer.
+fn parse_summary(stdout: &str) -> Result<SummaryDraft> {
+    let value: serde_json::Value =
+        serde_json::from_str(stdout.trim()).context("the summarizer did not print JSON")?;
+    let payload = match value.get("structured_output") {
+        Some(inner) => inner.clone(),
+        None => value,
+    };
+    serde_json::from_value(payload).context("the summarizer's JSON has no usable headline")
+}
+
+/// Everything about a day that a summary describes, as one canonical string.
+/// It is both what the model reads and what the cache is fingerprinted on, so
+/// the two can never drift apart.
+fn day_material(day: &JournalDay) -> String {
+    let mut material = format!("DAY {}\n", day.date);
+    for task in &day.tasks {
+        material.push_str(&format!(
+            "TASK {} [{}] {} state={} done_today={}\n",
+            task.id, task.project, task.title, task.state, task.done_today
+        ));
+        for (index, item) in task.items.iter().enumerate() {
+            material.push_str(&format!("  item {index}: {}\n", item.text));
+        }
+    }
+    material
+}
+
+/// Fingerprint the material. `DefaultHasher` is stable within a Rust release
+/// but not promised across them — a toolchain bump therefore costs one model
+/// call per day and nothing else, which is a fair price for no new dependency.
+fn material_hash(material: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    material.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Overlay a day's cached summary, but only while it still describes this exact
+/// material. A missing or stale cache leaves the headline built from the
+/// bullets and every `important` at None.
+fn apply_summary(store: &Store, day: &mut JournalDay) {
+    let Some(summary) = store.journal_summary(&day.date) else {
+        return;
+    };
+    if summary.input_hash != material_hash(&day_material(day)) {
+        return;
+    }
+    day.headline = summary.headline;
+    day.mark = summary.mark;
+    for task in &mut day.tasks {
+        for (index, item) in task.items.iter_mut().enumerate() {
+            item.important = Some(
+                summary
+                    .picks
+                    .iter()
+                    .any(|pick| pick.task == task.id && pick.item == index),
+            );
+        }
+    }
+}
+
+/// Keep only what the page can trust: a headline, a mark that really occurs
+/// inside it, and picks that point at items the day actually has. A model that
+/// breaks one of those rules loses that field, not the whole summary.
+fn validated_summary(
+    draft: SummaryDraft,
+    day: &JournalDay,
+    input_hash: String,
+    command: String,
+) -> Option<JournalSummary> {
+    let headline = draft.headline.trim().to_owned();
+    if headline.is_empty() {
+        return None;
+    }
+    let mark = draft
+        .mark
+        .map(|mark| mark.trim().to_owned())
+        .filter(|mark| !mark.is_empty() && headline.contains(mark.as_str()));
+    let picks = draft
+        .picks
+        .into_iter()
+        .filter(|pick| {
+            day.tasks
+                .iter()
+                .any(|task| task.id == pick.task && pick.item < task.items.len())
+        })
+        .collect();
+    Some(JournalSummary {
+        headline,
+        mark,
+        picks,
+        input_hash,
+        generated_at: Utc::now(),
+        command,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JournalBuildOptions {
+    /// One month (YYYY-MM) instead of the default scope.
+    pub month: Option<String>,
+    /// One local day (YYYY-MM-DD); wins over `month`.
+    pub date: Option<String>,
+    /// Rewrite summaries that are already up to date.
+    pub force: bool,
+}
+
+/// What one build run did. Warnings are carried separately from the days that
+/// were written so an unattended backup can mention a model outage without
+/// treating it as a failure.
+#[derive(Debug, Clone, Default)]
+pub struct JournalBuild {
+    pub written: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl JournalBuild {
+    pub fn message(&self) -> String {
+        if self.written.is_empty() && self.warnings.is_empty() {
+            return "journal: nothing to build".to_owned();
+        }
+        self.written
+            .iter()
+            .chain(self.warnings.iter())
+            .cloned()
+            .collect::<Vec<String>>()
+            .join("\n")
+    }
+}
+
+/// Write a summary for every day that has work but no fresh one. Days already
+/// summarized are skipped, which is what makes this cheap enough to run from
+/// every backup.
+pub fn build_journal(
+    store: &Store,
+    options: &JournalBuildOptions,
+    summarizer: &Summarizer,
+) -> Result<JournalBuild> {
+    let mut build = JournalBuild::default();
+    for month in build_months(options)? {
+        for day in journal_month(store, &month)? {
+            if options.date.as_deref().is_some_and(|date| date != day.date) {
+                continue;
+            }
+            let hash = material_hash(&day_material(&day));
+            let fresh = store
+                .journal_summary(&day.date)
+                .is_some_and(|cached| cached.input_hash == hash);
+            if fresh && !options.force {
+                continue;
+            }
+            let prompt = format!("{JOURNAL_PROMPT}{}", day_material(&day));
+            let draft = match summarizer.run(&prompt) {
+                Ok(draft) => draft,
+                // A model that is down or slow must not fail an unattended run:
+                // the day stays unsummarized and the next build retries it.
+                Err(error) => {
+                    build
+                        .warnings
+                        .push(format!("journal {} skipped: {error}", day.date));
+                    continue;
+                }
+            };
+            let Some(summary) = validated_summary(draft, &day, hash, summarizer.label.clone())
+            else {
+                build.warnings.push(format!(
+                    "journal {} skipped: the summarizer returned no headline",
+                    day.date
+                ));
+                continue;
+            };
+            let headline = summary.headline.clone();
+            store.save_journal_summary(&day.date, &summary)?;
+            build
+                .written
+                .push(format!("journal {}: {headline}", day.date));
+        }
+    }
+    Ok(build)
+}
+
+/// Which months a build covers: the month of an explicit `--date`, an explicit
+/// `--month`, or by default this month plus yesterday's when they differ — a
+/// build run just after midnight must still summarize the day that just ended.
+fn build_months(options: &JournalBuildOptions) -> Result<Vec<String>> {
+    if let Some(date) = &options.date {
+        validate_day(date)?;
+        return Ok(vec![date[..7].to_owned()]);
+    }
+    if let Some(month) = &options.month {
+        // Parsed here so a typo fails the command outright instead of quietly
+        // summarizing nothing.
+        month_range_local(month)?;
+        return Ok(vec![month.clone()]);
+    }
+    let today = chrono::Local::now().date_naive();
+    let yesterday = today.pred_opt().context("date ran off the calendar")?;
+    let this_month = today.format("%Y-%m").to_string();
+    let last_month = yesterday.format("%Y-%m").to_string();
+    if last_month == this_month {
+        Ok(vec![this_month])
+    } else {
+        Ok(vec![last_month, this_month])
+    }
+}
+
 fn ping_session_id() -> Option<String> {
     use std::io::{IsTerminal, Read};
     let mut stdin = std::io::stdin();
@@ -685,6 +1069,12 @@ fn ping_session_id() -> Option<String> {
 /// Commit every change under the store root into a git repository that
 /// lives alongside the data, then push if `origin` is configured.
 pub fn backup_store(store: &Store) -> Result<String> {
+    backup_store_with(store, &Summarizer::from_environment())
+}
+
+/// The backup with its summarizer supplied, so the whole path can be exercised
+/// without a model behind it.
+fn backup_store_with(store: &Store, summarizer: &Summarizer) -> Result<String> {
     let root = store.root();
     fs::create_dir_all(root).with_context(|| format!("could not create {}", root.display()))?;
     if !root.join(".git").exists() {
@@ -693,16 +1083,26 @@ pub fn backup_store(store: &Store) -> Result<String> {
         // *.log, which would silently drop every heartbeat from the backup.
         fs::write(
             root.join(".gitignore"),
-            ".lock\n.stop-reminder-stamp\nbackup.log\n!tasks/*.json\n!heartbeats/*.log\n",
+            ".lock\n.stop-reminder-stamp\nbackup.log\n\
+             !tasks/*.json\n!heartbeats/*.log\n!journal/*.json\n",
         )?;
     }
     // Before the change detection on purpose: sweeping stale tasks is itself a
     // change worth committing, even on a day when nothing else moved.
     let completed = complete_stale_tasks(store, Utc::now(), TimeDelta::days(STALE_TASK_DAYS))?;
     let swept = stale_note(&completed);
+    // Also before `git add`, so a summary written now is committed with the
+    // very snapshot it describes. Best-effort throughout: the twice-daily
+    // backup is the only thing that runs unattended, and a model that is down
+    // must cost a warning, never the snapshot.
+    let journal = match build_journal(store, &JournalBuildOptions::default(), summarizer) {
+        Ok(build) if build.warnings.is_empty() => String::new(),
+        Ok(build) => format!(" {}", build.warnings.join(" ")),
+        Err(error) => format!(" journal build failed: {error}"),
+    };
     run_git(root, &["add", "-A"])?;
     if run_git(root, &["status", "--porcelain"])?.trim().is_empty() {
-        return Ok("Backup: nothing changed.".to_owned());
+        return Ok(format!("Backup: nothing changed.{journal}"));
     }
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     let identity_missing = run_git(root, &["config", "user.name"])
@@ -724,10 +1124,12 @@ pub fn backup_store(store: &Store) -> Result<String> {
     let has_origin = run_git(root, &["remote", "get-url", "origin"]).is_ok();
     if has_origin {
         run_git(root, &["push", "-q"]).context("backup committed but push to origin failed")?;
-        Ok(format!("Backup: committed and pushed ({stamp}).{swept}"))
+        Ok(format!(
+            "Backup: committed and pushed ({stamp}).{swept}{journal}"
+        ))
     } else {
         Ok(format!(
-            "Backup: committed ({stamp}).{swept} Add a remote to push off-machine: \
+            "Backup: committed ({stamp}).{swept}{journal} Add a remote to push off-machine: \
              git -C '{}' remote add origin <private repo url>",
             root.display()
         ))
@@ -1167,6 +1569,31 @@ impl Store {
     /// Where detached agent runs append their output.
     fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
+    }
+
+    fn journal_dir(&self) -> PathBuf {
+        self.root.join("journal")
+    }
+
+    fn journal_path(&self, date: &str) -> Result<PathBuf> {
+        validate_day(date)?;
+        Ok(self.journal_dir().join(format!("{date}.json")))
+    }
+
+    /// The cached summary for a local day, or None when there is none to read.
+    /// Best-effort on purpose: a truncated or hand-mangled cache has to degrade
+    /// the diary to its built-from-bullets headline, never fail the page.
+    pub fn journal_summary(&self, date: &str) -> Option<JournalSummary> {
+        let file = File::open(self.journal_path(date).ok()?).ok()?;
+        serde_json::from_reader(BufReader::new(file)).ok()
+    }
+
+    pub fn save_journal_summary(&self, date: &str, summary: &JournalSummary) -> Result<()> {
+        let path = self.journal_path(date)?;
+        let mut body =
+            serde_json::to_vec_pretty(summary).context("could not serialize the summary")?;
+        body.push(b'\n');
+        write_atomic(&path, &body)
     }
 }
 
@@ -1922,6 +2349,14 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
             let _ = store.record_ping(&id, Utc::now().timestamp());
             Ok(format!("Updated {id}"))
         }
+        Command::Journal { command } => match command {
+            JournalCommand::Build { month, date, force } => Ok(build_journal(
+                store,
+                &JournalBuildOptions { month, date, force },
+                &Summarizer::from_environment(),
+            )?
+            .message()),
+        },
         Command::Backup => backup_store(store),
         Command::Ping => {
             let Some(session_id) = ping_session_id() else {
@@ -2298,6 +2733,20 @@ pub fn render_backlog(tasks: &[Task]) -> String {
     output.trim_end().to_owned()
 }
 
+/// A summary's filename is its date, so it may only ever look like one: no
+/// separators, no dots, nothing that could climb out of the journal directory.
+fn validate_day(date: &str) -> Result<()> {
+    let shaped = date.len() == 10
+        && date.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    if !shaped {
+        bail!("invalid journal date {date:?}; use YYYY-MM-DD");
+    }
+    Ok(())
+}
+
 fn validate_task_id(id: &str) -> Result<()> {
     let valid = !id.is_empty()
         && !id.starts_with('.')
@@ -2493,21 +2942,46 @@ mod tests {
     fn backup_initialises_a_repo_and_commits_only_when_something_changed() {
         let directory = tempdir().unwrap();
         let store = Store::new(directory.path());
+        let stubs = tempdir().unwrap();
+        let summarizer = answering_summarizer(stubs.path(), r#"{"headline":"做了一些事"}"#);
         store.record_ping("AW-0001", 1000).unwrap();
 
-        let first = backup_store(&store).unwrap();
+        let first = backup_store_with(&store, &summarizer).unwrap();
         assert!(first.starts_with("Backup: committed"), "{first}");
         assert!(directory.path().join(".git").exists());
         assert!(directory.path().join(".gitignore").exists());
 
-        let second = backup_store(&store).unwrap();
+        let second = backup_store_with(&store, &summarizer).unwrap();
         assert_eq!(second, "Backup: nothing changed.");
 
         store.record_ping("AW-0001", 2000).unwrap();
-        let third = backup_store(&store).unwrap();
+        let third = backup_store_with(&store, &summarizer).unwrap();
         assert!(third.starts_with("Backup: committed"), "{third}");
         let log = run_git(directory.path(), &["log", "--oneline"]).unwrap();
         assert_eq!(log.lines().count(), 2);
+    }
+
+    /// A summarizer backed by a shell script instead of a model. Tests must
+    /// never reach the real one: it costs money, needs a network, and would
+    /// make every assertion depend on what a model felt like saying.
+    fn scripted_summarizer(directory: &Path, body: &str) -> Summarizer {
+        let script = directory.join("summarizer.sh");
+        fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Summarizer::from_command_line(&format!("'{}'", script.display()))
+    }
+
+    /// A stub that answers with `answer` and keeps the prompt it was handed, so
+    /// a test can prove the day's material actually reached the model.
+    fn answering_summarizer(directory: &Path, answer: &str) -> Summarizer {
+        scripted_summarizer(
+            directory,
+            &format!("printf '%s' \"$1\" > \"$0.prompt\"\ncat <<'ANSWER'\n{answer}\nANSWER"),
+        )
     }
 
     /// A task as it would look after sitting untouched for `age_days`.
@@ -2548,7 +3022,12 @@ mod tests {
             store.save(task).unwrap();
         }
 
-        let report = backup_store(&store).unwrap();
+        let stubs = tempdir().unwrap();
+        let report = backup_store_with(
+            &store,
+            &answering_summarizer(stubs.path(), r#"{"headline":"做了一些事"}"#),
+        )
+        .unwrap();
 
         let swept = store.load("AW-0001").unwrap();
         assert_eq!(swept.state, State::Done);
@@ -2586,10 +3065,39 @@ mod tests {
             .save(&aged_task("AW-0001", State::Working, STALE_TASK_DAYS - 1))
             .unwrap();
 
-        let report = backup_store(&store).unwrap();
+        let stubs = tempdir().unwrap();
+        let report = backup_store_with(
+            &store,
+            &answering_summarizer(stubs.path(), r#"{"headline":"做了一些事"}"#),
+        )
+        .unwrap();
 
         assert_eq!(store.load("AW-0001").unwrap().state, State::Working);
         assert!(!report.contains("Auto-completed"), "{report}");
+    }
+
+    #[test]
+    fn backup_reports_a_broken_summarizer_without_failing() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let stubs = tempdir().unwrap();
+        let mut task = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
+        task.state = State::Working;
+        task.details = vec![Detail::now("把四捨五入移到總計之後".to_owned())];
+        store.save(&task).unwrap();
+
+        // The only thing that runs unattended must survive a model outage: the
+        // snapshot is still committed and the trouble is reported as a warning.
+        let report = backup_store_with(
+            &store,
+            &scripted_summarizer(stubs.path(), "echo 'model is down' >&2\nexit 1"),
+        )
+        .unwrap();
+
+        assert!(report.starts_with("Backup: committed"), "{report}");
+        assert!(report.contains("skipped"), "{report}");
+        assert!(report.contains("model is down"), "{report}");
+        assert!(!directory.path().join("journal").exists());
     }
 
     #[test]
@@ -3106,6 +3614,7 @@ mod tests {
             id: id.to_owned(),
             title: "任務".to_owned(),
             project: "demo".to_owned(),
+            state: State::Working,
             agent: None,
             done_today: false,
             seconds,
@@ -3114,6 +3623,7 @@ mod tests {
                 .map(|text| JournalItem {
                     at: None,
                     text: (*text).to_owned(),
+                    important: None,
                 })
                 .collect(),
         }
@@ -3227,6 +3737,386 @@ mod tests {
         assert!(bad.contains("invalid month"), "{bad}");
         let garbage = journal_month(&store, "nope").unwrap_err().to_string();
         assert!(garbage.contains("month must look like"), "{garbage}");
+    }
+
+    /// A day carrying one task and its bullets, as journal_month would build it
+    /// before any summary is applied.
+    fn journal_day(date: &str, tasks: Vec<JournalTask>) -> JournalDay {
+        JournalDay {
+            date: date.to_owned(),
+            seconds: tasks.iter().map(|task| task.seconds).sum(),
+            headline: day_headline(&tasks),
+            mark: None,
+            tasks,
+        }
+    }
+
+    #[test]
+    fn the_material_is_what_the_model_reads_and_what_the_hash_covers() {
+        let day = journal_day(
+            "2026-09-09",
+            vec![journal_task(
+                "AW-0001",
+                300,
+                &["把四捨五入移到總計之後", "補上迴歸測試"],
+            )],
+        );
+
+        let material = day_material(&day);
+        assert_eq!(
+            material,
+            "DAY 2026-09-09\n\
+             TASK AW-0001 [demo] 任務 state=working done_today=false\n  \
+             item 0: 把四捨五入移到總計之後\n  \
+             item 1: 補上迴歸測試\n"
+        );
+
+        // The same day fingerprints the same way however often it is rebuilt.
+        assert_eq!(material_hash(&material), material_hash(&day_material(&day)));
+
+        // Anything the model was shown changes the fingerprint, so the cache
+        // goes stale exactly when the answer could have been different.
+        let mut edited = day.clone();
+        edited.tasks[0].items[1].text = "補上迴歸測試與文件".to_owned();
+        assert_ne!(
+            material_hash(&material),
+            material_hash(&day_material(&edited))
+        );
+        let mut closed = day.clone();
+        closed.tasks[0].done_today = true;
+        assert_ne!(
+            material_hash(&material),
+            material_hash(&day_material(&closed))
+        );
+        let mut renamed = day.clone();
+        renamed.tasks[0].state = State::Done;
+        assert_ne!(
+            material_hash(&material),
+            material_hash(&day_material(&renamed))
+        );
+
+        // Time spent and the fallback headline are not shown to the model, so
+        // a heartbeat arriving late must not throw the summary away.
+        let mut longer = day.clone();
+        longer.seconds += 600;
+        longer.tasks[0].seconds += 600;
+        longer.headline = "something else".to_owned();
+        assert_eq!(
+            material_hash(&material),
+            material_hash(&day_material(&longer))
+        );
+    }
+
+    #[test]
+    fn validation_keeps_only_the_parts_of_a_summary_the_page_can_trust() {
+        let day = journal_day(
+            "2026-09-09",
+            vec![journal_task(
+                "AW-0001",
+                300,
+                &["把四捨五入移到總計之後", "補上迴歸測試"],
+            )],
+        );
+        let draft = |mark: Option<&str>, picks: Vec<(&str, usize)>| SummaryDraft {
+            headline: "  修好發票四捨五入，發票不再少一元  ".to_owned(),
+            mark: mark.map(str::to_owned),
+            picks: picks
+                .into_iter()
+                .map(|(task, item)| JournalPick {
+                    task: task.to_owned(),
+                    item,
+                })
+                .collect(),
+        };
+        let build =
+            |draft| validated_summary(draft, &day, "hash".to_owned(), "stub".to_owned()).unwrap();
+
+        // A mark cut from the headline survives; the headline itself is trimmed.
+        let kept = build(draft(Some("發票不再少一元"), Vec::new()));
+        assert_eq!(kept.headline, "修好發票四捨五入，發票不再少一元");
+        assert_eq!(kept.mark.as_deref(), Some("發票不再少一元"));
+
+        // A mark the model copied out of the material instead of the headline
+        // cannot be highlighted, so it is dropped rather than guessed at.
+        assert_eq!(
+            build(draft(Some("把四捨五入移到總計之後"), Vec::new())).mark,
+            None
+        );
+        assert_eq!(build(draft(Some("   "), Vec::new())).mark, None);
+        assert_eq!(build(draft(None, Vec::new())).mark, None);
+
+        // Picks may only point at items this day really has.
+        let picks = build(draft(
+            None,
+            vec![("AW-0001", 1), ("AW-0001", 9), ("AW-0404", 0)],
+        ))
+        .picks;
+        assert_eq!(
+            picks,
+            vec![JournalPick {
+                task: "AW-0001".to_owned(),
+                item: 1
+            }]
+        );
+
+        // Nothing to show is not a summary worth caching.
+        let empty = SummaryDraft {
+            headline: "   ".to_owned(),
+            mark: None,
+            picks: Vec::new(),
+        };
+        assert!(validated_summary(empty, &day, "hash".to_owned(), "stub".to_owned()).is_none());
+    }
+
+    #[test]
+    fn a_cached_summary_is_used_only_while_it_still_describes_the_day() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let at: DateTime<Utc> = "2026-09-08T02:30:00Z".parse().unwrap();
+        let date = local_date(at);
+        let month = at.with_timezone(&chrono::Local).format("%Y-%m").to_string();
+        let mut task = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
+        task.state = State::Working;
+        task.updated_at = at;
+        task.details = vec![
+            Detail::Timed {
+                at,
+                text: "把四捨五入移到總計之後".to_owned(),
+            },
+            Detail::Timed {
+                at,
+                text: "補上迴歸測試".to_owned(),
+            },
+        ];
+        store.save(&task).unwrap();
+
+        // Without a summary the diary falls back to the bullets, and every
+        // `important` stays None so the page knows no model has run.
+        let plain = journal_month(&store, &month).unwrap();
+        assert_eq!(plain[0].headline, "把四捨五入移到總計之後。");
+        assert_eq!(plain[0].mark, None);
+        assert_eq!(plain[0].tasks[0].items[0].important, None);
+
+        let summary = JournalSummary {
+            headline: "修好發票四捨五入，發票不再少一元".to_owned(),
+            mark: Some("發票不再少一元".to_owned()),
+            picks: vec![JournalPick {
+                task: "AW-0001".to_owned(),
+                item: 0,
+            }],
+            input_hash: material_hash(&day_material(&plain[0])),
+            generated_at: Utc::now(),
+            command: "stub".to_owned(),
+        };
+        store.save_journal_summary(&date, &summary).unwrap();
+
+        let summarized = journal_month(&store, &month).unwrap();
+        assert_eq!(summarized[0].headline, "修好發票四捨五入，發票不再少一元");
+        assert_eq!(summarized[0].mark.as_deref(), Some("發票不再少一元"));
+        // Picked items are important, the rest were seen and passed over — the
+        // page collapses those instead of hiding an un-summarized day.
+        assert_eq!(summarized[0].tasks[0].items[0].important, Some(true));
+        assert_eq!(summarized[0].tasks[0].items[1].important, Some(false));
+
+        // A summary of material that has since changed describes a day that no
+        // longer exists, so it is ignored until the next build replaces it.
+        let stale = JournalSummary {
+            input_hash: "0000000000000000".to_owned(),
+            ..summary
+        };
+        store.save_journal_summary(&date, &stale).unwrap();
+        let fallen_back = journal_month(&store, &month).unwrap();
+        assert_eq!(fallen_back[0].headline, "把四捨五入移到總計之後。");
+        assert_eq!(fallen_back[0].mark, None);
+        assert_eq!(fallen_back[0].tasks[0].items[0].important, None);
+    }
+
+    #[test]
+    fn a_cache_file_can_only_ever_be_named_after_a_date() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+
+        for escape in ["../../etc/passwd", "2026-09", "2026-9-08", "", "2026-09-0a"] {
+            assert!(store.journal_summary(escape).is_none(), "{escape}");
+            let error = store.journal_path(escape).unwrap_err().to_string();
+            assert!(error.contains("invalid journal date"), "{error}");
+        }
+        assert!(store.journal_path("2026-09-08").is_ok());
+    }
+
+    #[test]
+    fn build_journal_summarizes_a_day_once_and_then_leaves_it_alone() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let stubs = tempdir().unwrap();
+        let summarizer = answering_summarizer(
+            stubs.path(),
+            r#"{"headline":"修好發票四捨五入，發票不再少一元","mark":"發票不再少一元","picks":[{"task":"AW-0001","item":0}]}"#,
+        );
+        // Today, so the default scope (this month) covers it.
+        let mut task = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
+        task.state = State::Working;
+        task.details = vec![Detail::now("把四捨五入移到總計之後".to_owned())];
+        store.save(&task).unwrap();
+        let today = local_date(Utc::now());
+
+        let first = build_journal(&store, &JournalBuildOptions::default(), &summarizer).unwrap();
+
+        assert_eq!(
+            first.written,
+            vec![format!("journal {today}: 修好發票四捨五入，發票不再少一元")]
+        );
+        assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+        let cached = store.journal_summary(&today).unwrap();
+        assert_eq!(cached.mark.as_deref(), Some("發票不再少一元"));
+        assert_eq!(cached.command, summarizer.label);
+        // The prompt really is handed over as the summarizer's last argument,
+        // and it carries the day's material rather than a summary of it.
+        let prompt = fs::read_to_string(stubs.path().join("summarizer.sh.prompt")).unwrap();
+        assert!(prompt.contains("材料："), "{prompt}");
+        assert!(
+            prompt.contains("item 0: 把四捨五入移到總計之後"),
+            "{prompt}"
+        );
+        assert!(prompt.contains(&format!("DAY {today}")), "{prompt}");
+
+        // A day already summarized costs nothing on the next run — this is what
+        // makes running the build from every backup affordable.
+        let again = build_journal(&store, &JournalBuildOptions::default(), &summarizer).unwrap();
+        assert!(again.written.is_empty());
+        assert_eq!(again.message(), "journal: nothing to build");
+
+        // --force rewrites it anyway.
+        let forced = build_journal(
+            &store,
+            &JournalBuildOptions {
+                force: true,
+                ..JournalBuildOptions::default()
+            },
+            &summarizer,
+        )
+        .unwrap();
+        assert_eq!(forced.written.len(), 1);
+
+        // A new bullet is new material, so the day is summarized again.
+        store
+            .edit("AW-0001", |task| {
+                task.details.push(Detail::now("補上迴歸測試".to_owned()));
+                Ok(())
+            })
+            .unwrap();
+        let rebuilt = build_journal(&store, &JournalBuildOptions::default(), &summarizer).unwrap();
+        assert_eq!(rebuilt.written.len(), 1);
+
+        // And the diary now reads the summary instead of the bullets.
+        let month = chrono::Local::now().format("%Y-%m").to_string();
+        let days = journal_month(&store, &month).unwrap();
+        assert_eq!(days[0].headline, "修好發票四捨五入，發票不再少一元");
+    }
+
+    #[test]
+    fn build_journal_turns_a_broken_summarizer_into_a_warning() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let stubs = tempdir().unwrap();
+        let mut task = queued("AW-0001", "ClinicBase", Path::new("/tmp/clinicbase"));
+        task.state = State::Working;
+        task.details = vec![Detail::now("把四捨五入移到總計之後".to_owned())];
+        store.save(&task).unwrap();
+        let today = local_date(Utc::now());
+
+        let failed = build_journal(
+            &store,
+            &JournalBuildOptions::default(),
+            &scripted_summarizer(stubs.path(), "echo 'model is down' >&2\nexit 1"),
+        )
+        .unwrap();
+
+        // Still Ok: the caller exits 0 and the day is retried next time.
+        assert!(failed.written.is_empty());
+        assert_eq!(failed.warnings.len(), 1);
+        assert!(failed.warnings[0].contains(&today), "{:?}", failed.warnings);
+        assert!(
+            failed.warnings[0].contains("model is down"),
+            "{:?}",
+            failed.warnings
+        );
+        assert!(store.journal_summary(&today).is_none());
+
+        // Output that is not JSON, and JSON without a headline, are both just
+        // as survivable as a crash.
+        for answer in ["not json at all", r#"{"picks":[]}"#] {
+            let confused = build_journal(
+                &store,
+                &JournalBuildOptions::default(),
+                &answering_summarizer(stubs.path(), answer),
+            )
+            .unwrap();
+            assert_eq!(confused.warnings.len(), 1, "{answer}");
+            assert!(store.journal_summary(&today).is_none(), "{answer}");
+        }
+
+        // A store with no recorded work asks for nothing at all.
+        let quiet = Store::new(tempdir().unwrap().path().to_path_buf());
+        let idle = build_journal(
+            &quiet,
+            &JournalBuildOptions::default(),
+            &scripted_summarizer(stubs.path(), "exit 1"),
+        )
+        .unwrap();
+        assert_eq!(idle.message(), "journal: nothing to build");
+    }
+
+    #[test]
+    fn a_build_covers_this_month_and_the_one_that_just_ended() {
+        let today = chrono::Local::now().date_naive();
+        let this_month = today.format("%Y-%m").to_string();
+
+        // The default scope always includes this month, and yesterday's too on
+        // the first day of a month — a build at 00:30 must still be able to
+        // summarize the day that just finished.
+        let default = build_months(&JournalBuildOptions::default()).unwrap();
+        assert_eq!(default.last().unwrap(), &this_month);
+        let yesterday_month = today.pred_opt().unwrap().format("%Y-%m").to_string();
+        assert_eq!(
+            default.len(),
+            if yesterday_month == this_month { 1 } else { 2 }
+        );
+
+        assert_eq!(
+            build_months(&JournalBuildOptions {
+                month: Some("2026-03".to_owned()),
+                ..JournalBuildOptions::default()
+            })
+            .unwrap(),
+            vec!["2026-03".to_owned()]
+        );
+        // A single day is looked for in its own month, and wins over --month.
+        assert_eq!(
+            build_months(&JournalBuildOptions {
+                month: Some("2026-03".to_owned()),
+                date: Some("2026-09-08".to_owned()),
+                ..JournalBuildOptions::default()
+            })
+            .unwrap(),
+            vec!["2026-09".to_owned()]
+        );
+
+        // Typos fail the command instead of quietly summarizing nothing.
+        let bad_month = build_months(&JournalBuildOptions {
+            month: Some("2026-13".to_owned()),
+            ..JournalBuildOptions::default()
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(bad_month.contains("invalid month"), "{bad_month}");
+        let bad_date = build_months(&JournalBuildOptions {
+            date: Some("8 September".to_owned()),
+            ..JournalBuildOptions::default()
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(bad_date.contains("invalid journal date"), "{bad_date}");
     }
 
     #[test]

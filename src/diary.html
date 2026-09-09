@@ -117,6 +117,10 @@
                 font-variant-numeric:tabular-nums; }
   .titem .what { max-width:60ch; }
   .tnote { color:var(--muted); font-size:13.5px; }
+  /* 收起來的細節：一顆安靜的按鈕，沒有框 */
+  .more { font-family:var(--latin); font-size:12px; letter-spacing:.06em; color:var(--muted);
+          background:none; border:none; padding:3px 0 0 13px; cursor:pointer; text-align:left; }
+  .more:hover { color:var(--indigo); }
 
   /* ---- 月：週一起算的月曆 ---- */
   .month { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px;
@@ -197,6 +201,8 @@ const CACHE = new Map();     // "YYYY-MM" -> Map<"YYYY-MM-DD", day>
 const INFLIGHT = new Map();  // "YYYY-MM" -> Promise
 let renderToken = 0;         // 換頁比抓資料快時，只讓最後一次 render 寫畫面
 let expanded = null;         // 週視圖底下展開的那一天
+const openGroups = new Set();  // 「還有 N 項」已展開的 `日期|專案`，這一頁活著就記著
+let focusGroup = null;         // 展開／收合後把焦點還給那顆按鈕
 
 function esc(text) {
   return String(text ?? '')
@@ -329,12 +335,20 @@ function loadDays(route) {
   });
 }
 
-/* ---- 螢光筆：畫「第一個小句」 ----
-   過渡規則（等 LLM 寫真正的摘要之前）：整個第一句（到第一個「；」為止）都畫上，
-   不切字數 —— 長度交給格子的 line-clamp 管。 */
-function headlineHtml(text) {
+/* ---- 螢光筆 ----
+   有 LLM 挑出來的 mark 就畫那一段（第一次出現的位置）；沒有的話退回過渡規則：
+   整個第一句（到第一個「；」為止）都畫上，長度交給格子的 line-clamp 管。 */
+function headlineHtml(text, mark) {
   const line = String(text || '');
   if (!line) return '';
+  const needle = String(mark || '');
+  if (needle) {
+    const at = line.indexOf(needle);
+    if (at !== -1) {                    // 先 esc 再包 <mark>，三段分開跳脫
+      return esc(line.slice(0, at)) + `<mark>${esc(needle)}</mark>` +
+        esc(line.slice(at + needle.length));
+    }
+  }
   const semicolon = line.indexOf('；');
   let cut = semicolon === -1 ? line.length : semicolon;
   while (cut > 1 && '。，、；'.includes(line[cut - 1])) cut -= 1;   // 螢光筆不畫句號
@@ -367,8 +381,8 @@ function dayGroups(day) {
   return [...groups.values()].sort((a, b) => b.seconds - a.seconds);
 }
 
-function taskHtml(task) {
-  const items = [...(task.items || [])];
+function taskHtml(task, collapsed) {
+  const items = [...(task.items || [])].filter(item => !(collapsed && item.important === false));
   const stampOf = item => (item.at ? Date.parse(item.at) : NaN);
   items.sort((a, b) => {
     const left = stampOf(a);
@@ -391,23 +405,38 @@ function taskHtml(task) {
     `<span class="ttitle">${esc(task.title)}</span><span class="tmeta">${esc(meta)}</span>${stamp}` +
     `<span class="ttime">${esc(fmtDuration(task.seconds))}</span></div>` +
     (lines ? `<ul class="titems">${lines}</ul>`
-      : '<p class="tnote">這個任務今天只有計時，沒有寫下細節。</p>') +
+      : (task.items || []).length ? ''      // 全被收起來了，交給群組的「還有 N 項」說明
+        : '<p class="tnote">這個任務今天只有計時，沒有寫下細節。</p>') +
     '</article>';
 }
 
-function groupHtml(group) {
+// LLM 沒挑中的細節（important:false）整個專案收成一顆安靜的「還有 N 項」。
+// important 是 null（還沒跑過 LLM）時什麼都不收。
+function groupHtml(group, dayKey) {
+  const key = `${dayKey}|${group.project}`;
+  let hidden = 0;
+  for (const task of [...group.done, ...group.live]) {
+    for (const item of task.items || []) if (item.important === false) hidden += 1;
+  }
+  const collapsed = hidden > 0 && !openGroups.has(key);
   const both = group.done.length && group.live.length;
   let tasks = '';
   if (group.done.length) {
-    tasks += (both ? '<p class="bucket">完成</p>' : '') + group.done.map(taskHtml).join('');
+    tasks += (both ? '<p class="bucket">完成</p>' : '') +
+      group.done.map(task => taskHtml(task, collapsed)).join('');
   }
   if (group.live.length) {
-    tasks += (both ? '<p class="bucket">進行中</p>' : '') + group.live.map(taskHtml).join('');
+    tasks += (both ? '<p class="bucket">進行中</p>' : '') +
+      group.live.map(task => taskHtml(task, collapsed)).join('');
   }
+  const toggle = hidden > 0
+    ? `<button type="button" class="more" data-group="${esc(key)}">` +
+      `${collapsed ? `還有 ${hidden} 項` : `收起 ${hidden} 項`}</button>`
+    : '';
   return `<section class="pgroup" style="${hueVars(group.project)}">` +
     '<div class="phead"><span class="swatch"></span>' +
     `<span class="pname">${esc(group.project)}</span>` +
-    `<span class="ptime">${esc(fmtDuration(group.seconds))}</span></div>${tasks}</section>`;
+    `<span class="ptime">${esc(fmtDuration(group.seconds))}</span></div>${tasks}${toggle}</section>`;
 }
 
 function detailHtml(date, day) {
@@ -421,8 +450,9 @@ function detailHtml(date, day) {
   const projects = new Set(tasks.map(task => task.project).filter(Boolean));
   const summary = `工作 <b>${esc(fmtDuration(day.seconds))}</b> · ${tasks.length} 個任務` +
     (projects.size ? ` · ${projects.size} 個專案` : '');
-  const headline = day.headline ? `<p class="hl">${headlineHtml(day.headline)}</p>` : '';
-  const groups = dayGroups(day).map(groupHtml).join('');
+  const headline = day.headline
+    ? `<p class="hl">${headlineHtml(day.headline, day.mark)}</p>` : '';
+  const groups = dayGroups(day).map(group => groupHtml(group, ymd(date))).join('');
   return '<section class="detail"><div class="head">' +
     `<span class="d">${date.getDate()}</span><span class="wk">${esc(label)}</span>` +
     `<span class="tt">${summary}</span></div>${headline}` +
@@ -481,7 +511,7 @@ function renderWeekly(route, days) {
     // 格子是 <button>，裡面只能放 phrasing content，所以用 span 不用 p。
     const body = day
       ? (day.headline
-        ? `<span class="hl">${headlineHtml(day.headline)}</span>`
+        ? `<span class="hl">${headlineHtml(day.headline, day.mark)}</span>`
         : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
       : '<span class="rest">—</span>';
     return `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}"` +
@@ -547,6 +577,11 @@ function render() {
     if (route.kind === 'd') renderDaily(route, days);
     else if (route.kind === 'm') renderMonthly(route, days);
     else renderWeekly(route, days);
+    if (focusGroup) {
+      const button = view.querySelector(`button.more[data-group="${CSS.escape(focusGroup)}"]`);
+      focusGroup = null;
+      if (button) button.focus();
+    }
   }).catch(failure => {
     if (token !== renderToken) return;
     showError(route, failure);
@@ -563,6 +598,15 @@ viewSwitch.addEventListener('click', event => {
 });
 
 view.addEventListener('click', event => {
+  const more = event.target.closest('button.more');
+  if (more) {
+    const key = more.dataset.group;
+    if (openGroups.has(key)) openGroups.delete(key);
+    else openGroups.add(key);
+    focusGroup = key;
+    render();
+    return;
+  }
   const cell = event.target.closest('button[data-date]');
   if (!cell) return;
   const route = currentRoute();

@@ -130,11 +130,36 @@ queue a new item and kick one off without leaving the browser.
 The same server also serves a work diary at `/diary`, with daily, weekly, and
 monthly views of what actually got done. Work-log bullets (`--detail`) are now
 timestamped when they are written, so each one lands on the day it happened;
-older untimed bullets show up on the day their task was last touched. Each
-day's headline is built from the day's own logged outcomes — the first bullet
-of its longest-running tasks, joined into one sentence — so nothing is invented
-and no model is involved. The feed behind the page is
-`/journal.json?month=YYYY-MM`.
+older untimed bullets show up on the day their task was last touched. The feed
+behind the page is `/journal.json?month=YYYY-MM`.
+
+Each day gets a one-line headline. Without a summary it is assembled from the
+day's own bullets — the first outcome of its longest-running tasks, joined into
+one sentence — so nothing is ever invented. `aw journal build` replaces that
+with a written one:
+
+```bash
+aw journal build                     # this month (and yesterday's, just after midnight)
+aw journal build --month 2026-08     # backfill one month
+aw journal build --date 2026-09-08   # one day
+aw journal build --force             # rewrite summaries that are already current
+```
+
+Summaries are cached one file per day in `$AW_HOME/journal/YYYY-MM-DD.json`,
+fingerprinted against the material they describe: a day is summarized once and
+skipped forever after unless its bullets change. That is what makes it cheap
+enough for `aw backup` to run the build itself, so the twice-daily LaunchAgent
+keeps the diary current with no extra schedule. A model that is down costs a
+warning inside the backup message and nothing else — the snapshot is still
+committed and the day is retried on the next run.
+
+The summarizer is `agy --model gemini-3.8-flash-low` (Antigravity's CLI, asked
+for JSON against a schema). Set `AW_SUMMARIZER` to any command line to use
+something else; it runs through `sh -c` with the prompt appended as its last
+argument, so `AW_SUMMARIZER='my-llm --model x'` becomes
+`my-llm --model x "<prompt>"`. Each cached summary also carries a `mark` — the
+phrase the page highlights, always a substring of the headline — and marks the
+bullets a reader must see, so the rest collapse behind a quiet toggle.
 
 `aw watch` renders the same grouping with ANSI colors — green working, yellow
 waiting, magenta review — and hides done tasks unless `--all` is supplied.

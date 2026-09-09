@@ -228,6 +228,96 @@ fn details_accumulate_and_show_as_bullets_in_time_report() {
     assert!(stored["details"][1]["at"].is_string(), "{stored}");
 }
 
+#[test]
+fn journal_build_summarizes_through_the_configured_summarizer() {
+    let home = tempdir().unwrap();
+    let stubs = tempdir().unwrap();
+    let started = aw(
+        home.path(),
+        &[
+            "start",
+            "CB-1",
+            "--title",
+            "Rounding",
+            "--detail",
+            "把四捨五入移到總計之後",
+        ],
+    );
+    assert!(started.status.success(), "{}", stderr(&started));
+
+    // AW_SUMMARIZER is a command line; `aw` appends the prompt as its last
+    // argument. Standing in for the model keeps this test offline and free.
+    let script = stubs.path().join("stub.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s' \"$1\" > \"$0.prompt\"\n\
+         printf '%s' '{\"headline\":\"修好發票四捨五入\",\"mark\":\"發票\",\"picks\":[]}'\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let summarizer = format!("'{}'", script.display());
+    let build = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_aw"))
+            .env("AW_HOME", home.path())
+            .env("AW_SUMMARIZER", &summarizer)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let built = build(&["journal", "build"]);
+    assert!(built.status.success(), "{}", stderr(&built));
+    assert!(
+        stdout(&built).contains("修好發票四捨五入"),
+        "{}",
+        stdout(&built)
+    );
+
+    // One cache file, named after the local day it summarizes.
+    let cached: Vec<_> = std::fs::read_dir(home.path().join("journal"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(cached.len(), 1, "{cached:?}");
+    let summary: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(home.path().join("journal").join(&cached[0])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary["headline"], "修好發票四捨五入");
+    assert_eq!(summary["mark"], "發票");
+    assert_eq!(summary["command"], summarizer);
+    assert!(summary["input_hash"].is_string());
+
+    // The prompt reached the stub as one argument, material and all.
+    let prompt = std::fs::read_to_string(stubs.path().join("stub.sh.prompt")).unwrap();
+    assert!(
+        prompt.contains("item 0: 把四捨五入移到總計之後"),
+        "{prompt}"
+    );
+
+    // A day already summarized is left alone on the next run.
+    let again = build(&["journal", "build"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(stdout(&again), "journal: nothing to build\n");
+
+    // A summarizer that dies is a warning, not a failed command — the twice
+    // daily backup that calls this must never break on a model outage.
+    let broken = Command::new(env!("CARGO_BIN_EXE_aw"))
+        .env("AW_HOME", home.path())
+        .env("AW_SUMMARIZER", "exit 7 ")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["journal", "build", "--force"])
+        .output()
+        .unwrap();
+    assert!(broken.status.success(), "{}", stderr(&broken));
+    assert!(stdout(&broken).contains("skipped"), "{}", stdout(&broken));
+}
+
 fn task_json(home: &Path, id: &str) -> serde_json::Value {
     let path = home.join("tasks").join(format!("{id}.json"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
