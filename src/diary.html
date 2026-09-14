@@ -101,8 +101,12 @@
   .phead .ptime { margin-left:auto; font-family:var(--latin); font-size:12px; color:var(--muted);
                   font-variant-numeric:tabular-nums; }
   .bucket { font-size:12px; color:var(--muted); letter-spacing:.14em; margin-top:2px; }
-  /* v3 主體：專案就一句話，原始紀錄收在下面 */
-  .phl { font-size:15.5px; line-height:1.9; max-width:60ch; }
+  /* v4 主體：一個專案最多三個主題，一行一個；原始紀錄收在下面。
+     用懸掛縮排的「・」，換行的第二行才會對齊第一行的字，而不是頂到點上。 */
+  .phl { list-style:none; padding:0; display:grid; gap:3px;
+         font-size:15.5px; line-height:1.9; max-width:60ch; }
+  .phl li { padding-left:1.15em; text-indent:-1.15em; }
+  .phl li::before { content:"・"; color:var(--muted); }
   .raw { margin-top:4px; display:grid; gap:8px; }
   .tcard { border-left:3px solid var(--phue); padding:1px 0 3px 13px; display:grid; gap:5px;
            min-width:0; }
@@ -431,7 +435,7 @@ function rawCount(group) {
     .reduce((total, task) => total + Math.max((task.items || []).length, 1), 0);
 }
 
-/* v3：一個專案就是一句話（沒有 mark、沒有條列），原始紀錄收在「原始紀錄 N 條」後面。
+/* v4：一個專案最多三個主題句（沒有 mark、沒有顏色），原始紀錄收在「原始紀錄 N 條」後面。
    模型略過的專案（或後端還沒升級）就只剩那顆按鈕，不留空行。 */
 function groupHtml(group, dayKey, entry) {
   const head = `<div class="phead"><span class="swatch"></span>` +
@@ -441,8 +445,13 @@ function groupHtml(group, dayKey, entry) {
 
   const key = `${dayKey}|${group.project}`;
   const shown = openGroups.has(key);
-  const sentence = String((entry && entry.summary) || '').trim();
-  const body = sentence ? `<p class="phl">${esc(sentence)}</p>` : '';
+  const bullets = (entry && Array.isArray(entry.bullets) ? entry.bullets : [])
+    .map(line => String(line ?? '').trim())
+    .filter(Boolean)
+    .slice(0, 3);                                  // 後端已經蓋到 3，這裡只是不信任外來資料
+  const body = bullets.length
+    ? `<ul class="phl">${bullets.map(line => `<li>${esc(line)}</li>`).join('')}</ul>`
+    : '';
   const count = rawCount(group);
   const toggle = count
     ? `<button type="button" class="more" data-group="${esc(key)}">` +

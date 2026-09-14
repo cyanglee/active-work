@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::env;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
@@ -8,7 +11,10 @@ use clap::ValueEnum;
 use serde::Deserialize;
 use tiny_http::{Header, Method, Response, Server};
 
-use crate::{AddRequest, KickAgent, KickOptions, State, Store};
+use crate::{
+    AddRequest, JournalBuildOptions, JournalDay, JournalSummary, KickAgent, KickOptions, State,
+    Store, Summarizer,
+};
 
 const BOARD_HTML: &str = include_str!("board.html");
 const DIARY_HTML: &str = include_str!("diary.html");
@@ -55,7 +61,7 @@ pub fn run(store: &Store, port: u16) -> Result<()> {
             },
             // The month is the only thing a caller supplies here, so a failure
             // is the request's to fix, not the server's.
-            (Method::Get, "/journal.json") => match journal_json(store, query) {
+            (Method::Get, "/journal.json") => match journal_response(store, query) {
                 Ok(payload) => page(payload, "application/json", 200),
                 Err(error) => json_error(error, 400),
             },
@@ -357,16 +363,129 @@ pub fn tasks_json(store: &Store) -> Result<String> {
 /// Read-only, like `/tasks.json`, so it needs no X-AW header — the Host guard
 /// above is what keeps another origin from reading it.
 pub fn journal_json(store: &Store, query: &str) -> Result<String> {
+    let (month, days) = journal_days(store, query)?;
+    journal_payload(&month, &days)
+}
+
+/// What the route itself answers: the same payload, served from whatever caches
+/// exist right now, plus a background rebuild of the days that have moved on
+/// since they were last summarized. Kept apart from `journal_json` so the
+/// payload can be tested without any chance of reaching for a model.
+fn journal_response(store: &Store, query: &str) -> Result<String> {
+    let (month, days) = journal_days(store, query)?;
+    start_refresh(store, &days);
+    journal_payload(&month, &days)
+}
+
+fn journal_days(store: &Store, query: &str) -> Result<(String, Vec<JournalDay>)> {
     let Some(month) = query_param(query, "month") else {
         bail!("missing month parameter; use ?month=YYYY-MM");
     };
     let days = crate::journal_month(store, &month)?;
+    Ok((month, days))
+}
+
+fn journal_payload(month: &str, days: &[JournalDay]) -> Result<String> {
     let payload = serde_json::json!({
         "generated_at": Utc::now(),
         "month": month,
         "days": days,
     });
     serde_json::to_string(&payload).context("could not serialize the journal")
+}
+
+/// How long a day waits before another page view may spend a model call on it.
+/// Opening the diary must not queue a build per refresh; five minutes is longer
+/// than a build takes and shorter than a stretch of work worth resummarizing.
+const REFRESH_DEBOUNCE: Duration = Duration::from_secs(300);
+
+/// What the background refresh remembers between requests: whether a thread is
+/// already working, and when each day was last handed to the summarizer.
+#[derive(Debug, Default)]
+struct RefreshState {
+    running: bool,
+    started: HashMap<String, Instant>,
+}
+
+static REFRESH: LazyLock<Mutex<RefreshState>> =
+    LazyLock::new(|| Mutex::new(RefreshState::default()));
+
+/// A poisoned lock here means a refresh thread panicked, which says nothing
+/// about the bookkeeping inside — the next page view should still get its
+/// summaries rebuilt rather than inherit the panic.
+fn refresh_state() -> MutexGuard<'static, RefreshState> {
+    REFRESH
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Which of a month's days a page view should rebuild behind the reader: the
+/// ones a build would write again, minus the ones already handed to the
+/// summarizer inside the debounce window. Pure, so the decision is testable
+/// without ever starting the thread that acts on it.
+fn dates_needing_refresh(
+    days: &[(&JournalDay, Option<JournalSummary>)],
+    started: &HashMap<String, Instant>,
+    now: Instant,
+) -> Vec<String> {
+    days.iter()
+        .filter(|(day, cached)| crate::journal_cache_is_stale(cached.as_ref(), day))
+        .map(|(day, _)| day.date.clone())
+        .filter(|date| {
+            started
+                .get(date)
+                .is_none_or(|last| now.duration_since(*last) >= REFRESH_DEBOUNCE)
+        })
+        .collect()
+}
+
+/// Rebuild the month's stale days in the background. The response has already
+/// been decided by the time this runs: the reader gets today's summary as it
+/// stood, and the model call that brings it up to date lands on the next view.
+/// One thread at a time, so a slow model cannot stack up builds behind a reader
+/// clicking through months.
+fn start_refresh(store: &Store, days: &[JournalDay]) {
+    let cached: Vec<(&JournalDay, Option<JournalSummary>)> = days
+        .iter()
+        .map(|day| (day, store.journal_summary(&day.date)))
+        .collect();
+    let now = Instant::now();
+    let mut state = refresh_state();
+    if state.running {
+        return;
+    }
+    let dates = dates_needing_refresh(&cached, &state.started, now);
+    if dates.is_empty() {
+        return;
+    }
+    for date in &dates {
+        state.started.insert(date.clone(), now);
+    }
+    state.running = true;
+    drop(state);
+
+    let root = store.root().to_owned();
+    std::thread::spawn(move || {
+        let store = Store::new(root);
+        let summarizer = Summarizer::from_environment();
+        for date in dates {
+            let options = JournalBuildOptions {
+                date: Some(date.clone()),
+                ..JournalBuildOptions::default()
+            };
+            // A model outage is the ordinary case here, not an incident: the day
+            // keeps the summary it had and the next view tries again.
+            match crate::build_journal(&store, &options, &summarizer) {
+                Ok(build) => {
+                    for warning in &build.warnings {
+                        eprintln!("{warning}");
+                    }
+                }
+                Err(error) => eprintln!("journal refresh {date} failed: {error}"),
+            }
+        }
+        refresh_state().running = false;
+    });
 }
 
 fn page(body: String, content_type: &str, status: u16) -> Response<Cursor<Vec<u8>>> {
@@ -623,6 +742,77 @@ mod tests {
         assert!(host_is_local("127.0.0.1", 80));
         assert!(host_is_local("[::1]", 80));
         assert!(!host_is_local("", 7337));
+    }
+
+    #[test]
+    fn only_the_days_a_build_would_rewrite_are_refreshed_behind_the_page() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let at: chrono::DateTime<Utc> = "2026-09-08T02:30:00Z".parse().unwrap();
+        let local = at.with_timezone(&chrono::Local);
+        let month = local.format("%Y-%m").to_string();
+        let mut fixture = task("CB-1", State::Working);
+        fixture.updated_at = at;
+        fixture.details = vec![Detail::Timed {
+            at,
+            text: "修好發票四捨五入。".to_owned(),
+        }];
+        store.save(&fixture).unwrap();
+        let days = crate::journal_month(&store, &month).unwrap();
+        let day = &days[0];
+
+        let summary = |input_hash: String, version: u32| JournalSummary {
+            version,
+            headline: "修好發票四捨五入".to_owned(),
+            mark: None,
+            projects: vec![crate::ProjectSummary {
+                project: "ClinicBase".to_owned(),
+                bullets: vec!["處理發票金額的計算".to_owned()],
+            }],
+            input_hash,
+            generated_at: Utc::now(),
+            command: "stub".to_owned(),
+        };
+        let fresh = summary(crate::journal_material_hash(day), 4);
+        let now = Instant::now();
+        let quiet = HashMap::new();
+
+        // No cache at all, and a cache whose day has moved on since: both are
+        // days a build would write, so both are worth a model call.
+        assert_eq!(
+            dates_needing_refresh(&[(day, None)], &quiet, now),
+            vec![day.date.clone()]
+        );
+        assert_eq!(
+            dates_needing_refresh(
+                &[(day, Some(summary("0000000000000000".to_owned(), 4)))],
+                &quiet,
+                now
+            ),
+            vec![day.date.clone()]
+        );
+        // A cache from an older `aw` is invisible to the page, so it is exactly
+        // the case a refresh has to fix.
+        assert_eq!(
+            dates_needing_refresh(
+                &[(day, Some(summary(crate::journal_material_hash(day), 3)))],
+                &quiet,
+                now
+            ),
+            vec![day.date.clone()]
+        );
+
+        // A day that is already up to date costs nothing.
+        assert!(dates_needing_refresh(&[(day, Some(fresh))], &quiet, now).is_empty());
+
+        // And a day handed to the summarizer moments ago is left alone until the
+        // debounce window passes, so refreshing the page cannot spam the model.
+        let just_started = HashMap::from([(day.date.clone(), now)]);
+        assert!(dates_needing_refresh(&[(day, None)], &just_started, now).is_empty());
+        assert_eq!(
+            dates_needing_refresh(&[(day, None)], &just_started, now + REFRESH_DEBOUNCE),
+            vec![day.date.clone()]
+        );
     }
 
     #[test]
