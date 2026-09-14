@@ -73,11 +73,6 @@
               overflow:hidden; max-height:calc(1.8em * 4); font-size:13.5px; line-height:1.8;
               text-wrap:pretty; overflow-wrap:anywhere; }
   .cell .rest { display:block; color:var(--muted); font-size:13px; }
-  /* v2：一格最多三個專案，每個專案一句話，各自夾成兩行 */
-  .cell .plines { display:flex; flex-direction:column; gap:6px; overflow:hidden; }
-  .cell .pline { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
-                 overflow:hidden; font-size:12.5px; line-height:1.6; overflow-wrap:anywhere; }
-  .cell .pn { font-family:var(--latin); font-size:11px; color:var(--muted); margin-right:6px; }
   mark { background:linear-gradient(transparent 55%, var(--hl) 55%); color:inherit; padding:0 1px; }
 
   /* ---- 展開的一天（週視圖底下 / 日視圖本身） ---- */
@@ -106,11 +101,8 @@
   .phead .ptime { margin-left:auto; font-family:var(--latin); font-size:12px; color:var(--muted);
                   font-variant-numeric:tabular-nums; }
   .bucket { font-size:12px; color:var(--muted); letter-spacing:.14em; margin-top:2px; }
-  /* v2 主體：專案的一句話 + 重點條列，原始紀錄收在下面 */
+  /* v3 主體：專案就一句話，原始紀錄收在下面 */
   .phl { font-size:15.5px; line-height:1.9; max-width:60ch; }
-  .pbul { list-style:none; padding:0; display:grid; gap:4px; font-size:14px; max-width:60ch; }
-  .pbul li { padding-left:15px; position:relative; }
-  .pbul li::before { content:"·"; position:absolute; left:4px; color:var(--phue-text); }
   .raw { margin-top:4px; display:grid; gap:8px; }
   .tcard { border-left:3px solid var(--phue); padding:1px 0 3px 13px; display:grid; gap:5px;
            min-width:0; }
@@ -439,20 +431,18 @@ function rawCount(group) {
     .reduce((total, task) => total + Math.max((task.items || []).length, 1), 0);
 }
 
-/* 有 v2 summary 的專案：headline + bullets 當主體，原始紀錄收在「原始紀錄 N 條」後面。
-   沒有 summary 的專案（模型略過或後端還沒升級）維持 v2 之前的樣子。 */
+/* v3：一個專案就是一句話（沒有 mark、沒有條列），原始紀錄收在「原始紀錄 N 條」後面。
+   模型略過的專案（或後端還沒升級）就只剩那顆按鈕，不留空行。 */
 function groupHtml(group, dayKey, entry) {
   const head = `<div class="phead"><span class="swatch"></span>` +
     `<span class="pname">${esc(group.project)}</span>` +
     `<span class="ptime">${esc(fmtDuration(group.seconds))}</span></div>`;
   const open = `<section class="pgroup" style="${hueVars(group.project)}">`;
-  if (!entry) return `${open}${head}${rawHtml(group)}</section>`;
 
   const key = `${dayKey}|${group.project}`;
   const shown = openGroups.has(key);
-  const bullets = (entry.bullets || []).filter(text => String(text || '').trim());
-  const body = (entry.headline ? `<p class="phl">${headlineHtml(entry.headline, entry.mark)}</p>` : '') +
-    (bullets.length ? `<ul class="pbul">${bullets.map(text => `<li>${esc(text)}</li>`).join('')}</ul>` : '');
+  const sentence = String((entry && entry.summary) || '').trim();
+  const body = sentence ? `<p class="phl">${esc(sentence)}</p>` : '';
   const count = rawCount(group);
   const toggle = count
     ? `<button type="button" class="more" data-group="${esc(key)}">` +
@@ -533,15 +523,10 @@ function renderWeekly(route, days) {
     if (key === expanded) classes.push('on');
     const time = day ? fmtDuration(day.seconds) : '';
     // 格子是 <button>，裡面只能放 phrasing content，所以用 span 不用 p。
-    const lines = (day && day.summary || []).slice(0, 3).map(entry =>
-      '<span class="pline">' +
-      `<span class="pn">${esc(entry.project)}</span>` +
-      `${headlineHtml(entry.headline, entry.mark)}</span>`).join('');
     const body = day
-      ? (lines ? `<span class="plines">${lines}</span>`
-        : day.headline
-          ? `<span class="hl">${headlineHtml(day.headline, day.mark)}</span>`
-          : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
+      ? (day.headline
+        ? `<span class="hl">${headlineHtml(day.headline, day.mark)}</span>`
+        : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
       : '<span class="rest">—</span>';
     return `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}"` +
       ` aria-pressed="${key === expanded}">` +
@@ -573,8 +558,7 @@ function renderMonthly(route, days) {
     const classes = ['mc'];
     if (key === today) classes.push('today');
     const time = day ? `<span class="time">${esc(fmtDuration(day.seconds))}</span>` : '';
-    const first = day && day.summary && day.summary.length ? day.summary[0].headline : null;
-    const text = first || (day && day.headline) || '';
+    const text = (day && day.headline) || '';
     const line = text ? `<span class="one">${esc(text)}</span>` : '';
     cells += `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}">` +
       `<span class="n">${dayOfMonth}</span>${time}${line}</button>`;

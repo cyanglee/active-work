@@ -253,9 +253,9 @@ fn journal_build_summarizes_through_the_configured_summarizer() {
     std::fs::write(
         &script,
         "#!/bin/sh\nprintf '%s' \"$1\" > \"$0.prompt\"\n\
-         printf '%s' '{\"projects\":[{\"project\":\"ClinicBase\",\
-         \"headline\":\"修好發票四捨五入\",\"mark\":\"發票\",\
-         \"bullets\":[\"把四捨五入移到總計之後\"]}]}'\n",
+         printf '%s' '{\"headline\":\"修好發票四捨五入\",\"mark\":\"發票\",\
+         \"projects\":[{\"project\":\"ClinicBase\",\
+         \"summary\":\"處理發票金額的計算\"}]}'\n",
     )
     .unwrap();
     #[cfg(unix)]
@@ -292,14 +292,14 @@ fn journal_build_summarizes_through_the_configured_summarizer() {
         &std::fs::read_to_string(home.path().join("journal").join(&cached[0])).unwrap(),
     )
     .unwrap();
-    assert_eq!(summary["version"], 2);
+    assert_eq!(summary["version"], 3);
+    assert_eq!(summary["headline"], "修好發票四捨五入");
+    assert_eq!(summary["mark"], "發票");
     assert_eq!(summary["projects"][0]["project"], "ClinicBase");
-    assert_eq!(summary["projects"][0]["headline"], "修好發票四捨五入");
-    assert_eq!(summary["projects"][0]["mark"], "發票");
-    assert_eq!(
-        summary["projects"][0]["bullets"][0],
-        "把四捨五入移到總計之後"
-    );
+    assert_eq!(summary["projects"][0]["summary"], "處理發票金額的計算");
+    // The per-project headline/mark/bullets of v2 are gone: a project is one
+    // sentence now, and the day's own headline is what the page leads with.
+    assert!(summary["projects"][0].get("bullets").is_none(), "{summary}");
     assert_eq!(summary["command"], summarizer);
     assert!(summary["input_hash"].is_string());
 

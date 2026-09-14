@@ -502,8 +502,8 @@ mod tests {
         // back to the bullets rather than render an empty summary.
         assert!(days[0]["mark"].is_null());
         assert!(days[0]["summary"].is_null());
-        // Per-item importance is gone: the summary carries the distilled
-        // bullets now, and the raw items are just the record behind them.
+        // Per-item importance is gone: the summary carries one distilled
+        // sentence per project, and the raw items are the record behind it.
         assert!(
             days[0]["tasks"][0]["items"][0].get("important").is_none(),
             "{}",
