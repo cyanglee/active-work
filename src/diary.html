@@ -3,205 +3,157 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>工作日誌</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📓</text></svg>">
+<title>日誌 — aw</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%230E7C7B%22/><text x=%2250%22 y=%2268%22 font-size=%2252%22 font-weight=%22700%22 font-family=%22sans-serif%22 text-anchor=%22middle%22 fill=%22white%22>aw</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Iansui&family=Klee+One:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/aw.css">
 <style>
-  /* 日誌是「翻手帳」的頁面，跟看板刻意不同調：淺色紙、靛藍線、螢光筆。
-     只有兩個顏色會說話（靛藍與螢光黃），專案不上色 —— 專案名走中性框線籤。 */
-  :root {
-    color-scheme: light;
-    --bg:#fbfaf6; --card:#ffffff; --text:#232433; --muted:#8b8a94; --border:#e6e4dc;
-    --indigo:#3b4c9b;           /* 靛藍：框線與標題 */
-    --hl:#f9e79a;               /* 螢光筆：每天的一句話 */
-    --zh:"Iansui","Klee One",cursive;
-    --latin:"Klee One","Iansui",sans-serif;
-  }
-  * { box-sizing:border-box; margin:0; font-style:normal; }   /* 全站不用斜體 */
+  /* 共用的 token、側欄與元件在 /aw.css；這裡只放日誌自己的版面。 */
   /* 真實的 headline 很長，還會夾 working/waiting/review 這種不能斷的英文串，
-     所以整頁都允許在任何地方換行 —— 一格撐寬，七格就一起破版。 */
-  body { background:var(--bg); color:var(--text); font-family:var(--zh); font-size:15px;
-         line-height:1.85; max-width:1060px; margin:0 auto; padding:36px 26px 80px;
-         overflow-wrap:anywhere; }
-  :focus-visible { outline:2px solid var(--indigo); outline-offset:2px; }
-
-  header { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
-  h1 { font-size:26px; font-weight:400; letter-spacing:.14em; color:var(--indigo); }
-  .caption { font-family:var(--latin); font-size:13px; color:var(--muted); }
-  .seg { margin-left:auto; align-self:center; display:flex; font-family:var(--latin); font-size:13px;
-         border:1px solid var(--border); border-radius:7px; overflow:hidden; background:var(--card); }
-  .seg button { font:inherit; color:var(--muted); background:none; border:none; cursor:pointer;
-                padding:3px 14px; }
-  .seg button + button { border-left:1px solid var(--border); }
-  .seg button.on { background:var(--indigo); color:#fff; font-weight:600;
-                   border-left-color:var(--indigo); }   /* 蓋掉分隔線，讓它像一枚印章 */
-  .back { font-family:var(--latin); font-size:12.5px; color:var(--muted); text-decoration:none;
-          align-self:center; }
-  .back:hover { color:var(--indigo); }
-  .rule { border-bottom:2px solid var(--indigo); opacity:.85; margin:14px 0 18px; }
-
-  .periodbar { display:flex; gap:6px; margin-bottom:18px; }
-  .periodbar button { font-family:var(--latin); font-size:12.5px; color:var(--indigo); cursor:pointer;
-                      border:1px solid var(--border); border-radius:7px; padding:3px 12px;
-                      background:var(--card); }
-  .periodbar button:hover { border-color:var(--indigo); }
-
-  main { animation:fade .16s ease-out; }
+     所以整頁都允許在任何地方換行。 */
+  #view { overflow-wrap:anywhere; animation:fade .16s ease-out; }
   @keyframes fade { from { opacity:0; } }
+  #period { color:var(--muted); }
+  #total { color:var(--ink); }
+  #total:not(:empty)::before { content:"\3000"; }
 
-  /* ---- 週：手帳攤開的一週七格 ---- */
-  .spread { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); border:2px solid var(--indigo);
-            border-radius:12px; overflow:hidden; background:var(--card); }
-  /* 七格高度鎖死：長短不一的 headline 不能把某一欄拉高或撐寬 */
-  .cell { font:inherit; color:inherit; text-align:left; background:none; cursor:pointer;
-          border:none; border-right:1px solid var(--border); padding:12px 12px 14px;
-          min-width:0; min-height:216px; max-height:216px; overflow:hidden;
-          display:flex; flex-direction:column; gap:8px; }
-  .cell:last-child { border-right:none; }
-  .cell:hover { background:#fbfaf6; }
-  .cell .top { display:flex; align-items:baseline; gap:8px; font-family:var(--latin); }
-  .cell .n { font-size:26px; font-weight:600; font-variant-numeric:tabular-nums; }
-  .cell .w { font-size:12px; color:var(--muted); font-family:var(--zh); }
-  .cell .time { margin-left:auto; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
-  .cell.today { background:#f4f5fb; }
-  .cell.today .n { color:var(--indigo); }
-  /* 選中／焦點都畫在格子「裡面」，才不會疊到外框那條 2px 靛藍線 */
-  .cell.on, .cell:focus-visible { box-shadow:inset 0 0 0 2px var(--indigo); outline:none; }
-  .cell .hl { display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical;
-              overflow:hidden; max-height:calc(1.8em * 4); font-size:13.5px; line-height:1.8;
-              text-wrap:pretty; overflow-wrap:anywhere; }
-  .cell .rest { display:block; color:var(--muted); font-size:13px; }
-  mark { background:linear-gradient(transparent 55%, var(--hl) 55%); color:inherit; padding:0 1px; }
+  .jlayout { display:flex; flex-wrap:wrap; gap:24px; align-items:flex-start; }
+  .jmain { flex:999 1 520px; min-width:0; }
 
-  /* ---- 展開的一天（週視圖底下 / 日視圖本身） ---- */
-  .detail { margin-top:30px; background:var(--card); border:1px solid var(--border); border-radius:12px;
-            padding:26px 30px 24px; }
-  main > .detail:first-child { margin-top:0; }
-  .detail .head { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap;
-                  border-bottom:2px solid var(--indigo); padding-bottom:12px; margin-bottom:16px; }
-  .detail .d { font-family:var(--latin); font-size:36px; font-weight:600; color:var(--indigo);
-               line-height:1; font-variant-numeric:tabular-nums; }
-  .detail .wk { font-size:16px; }
-  .detail .tt { margin-left:auto; font-family:var(--latin); font-size:13px; color:var(--muted); }
-  .detail .tt b { color:var(--text); font-weight:600; }
-  .detail .hl { font-size:17.5px; line-height:2; max-width:60ch; margin-bottom:16px; text-wrap:pretty; }
-  .detail .hl mark { background:linear-gradient(transparent 52%, var(--hl) 52%); padding:0 2px; }
+  /* ---- 日／週：一天一列，選中的那天在底下展開 ---- */
+  .drow { display:grid; grid-template-columns:64px minmax(0,1fr) 72px; gap:16px; align-items:baseline;
+          width:100%; padding:12px; border-radius:8px; border:none; background:transparent;
+          font:inherit; color:inherit; text-align:left; }
+  button.drow { cursor:pointer; }
+  button.drow:hover { background:color-mix(in srgb, var(--ink) 4%, transparent); }
+  .drow.on { background:var(--accent-soft); }
+  .drow.today .n { color:var(--accent); }
+  .drow:focus-visible { outline-offset:-2px; }
+  .drow .dn { display:flex; align-items:baseline; gap:6px; }
+  .drow .n { font-size:20px; font-weight:700; }
+  .drow .w { font-size:12px; color:var(--muted); }
+  .drow .hl { line-height:1.6; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+              overflow:hidden; }
+  .drow .hl.rest { color:var(--muted); }
+  .drow .time { text-align:right; font-size:13px; color:var(--muted); white-space:nowrap; }
 
-  /* 展開的一天：先分專案（用看板同一套色相），專案裡先完成、後進行中 */
-  .groups { display:grid; gap:22px; }
-  .pgroup { display:grid; gap:10px; min-width:0; }
-  .phead { display:flex; align-items:center; gap:9px; flex-wrap:wrap;
-           border-bottom:1px solid var(--border); padding-bottom:6px; }
-  .phead .swatch { width:11px; height:11px; border-radius:3px; background:var(--phue); flex:none; }
-  .phead .pname { font-family:var(--latin); font-size:12.5px; font-weight:600; letter-spacing:.03em;
-                  color:var(--phue-text); border:1px solid var(--phue-edge); background:var(--phue-bg);
-                  border-radius:6px; padding:1px 9px; }
-  .phead .ptime { margin-left:auto; font-family:var(--latin); font-size:12px; color:var(--muted);
-                  font-variant-numeric:tabular-nums; }
-  .bucket { font-size:12px; color:var(--muted); letter-spacing:.14em; margin-top:2px; }
-  /* v4 主體：一個專案最多三個主題，一行一個；原始紀錄收在下面。
-     用懸掛縮排的「・」，換行的第二行才會對齊第一行的字，而不是頂到點上。 */
-  .phl { list-style:none; padding:0; display:grid; gap:3px;
-         font-size:15.5px; line-height:1.9; max-width:60ch; }
-  .phl li { padding-left:1.15em; text-indent:-1.15em; }
-  .phl li::before { content:"・"; color:var(--muted); }
+  .dpanel { margin:4px 0 12px 80px; padding:14px 16px; display:flex; flex-direction:column; gap:14px;
+            border:1px solid var(--line); border-radius:10px; }
+  .pgroup { display:flex; flex-direction:column; gap:6px; min-width:0; }
+  .phead { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .phead .proj { font-size:14px; }
+  .phead .ptime { font-size:12px; color:var(--muted); }
+  .phead .more { margin-left:auto; }
+  /* 一個專案最多三個主題，一行一個；原始紀錄收在右上角的按鈕後面。 */
+  .phl { list-style:none; padding:0 0 0 16px; display:grid; gap:2px; color:var(--soft);
+         line-height:1.7; max-width:68ch; }
   .raw { margin-top:4px; display:grid; gap:8px; }
-  .tcard { border-left:3px solid var(--phue); padding:1px 0 3px 13px; display:grid; gap:5px;
-           min-width:0; }
+  .bucket { font-size:12.5px; color:var(--muted); margin-top:2px; }
+  .tcard { border-left:3px solid var(--phue); padding:1px 0 3px 13px; display:grid; gap:5px; min-width:0; }
   .tcard + .tcard { margin-top:10px; }
   .ttop { display:flex; align-items:baseline; gap:9px; flex-wrap:wrap; }
-  .ttitle { font-size:15px; }
-  .tmeta { font-family:var(--latin); font-size:11.5px; color:var(--muted); }
-  .ttime { margin-left:auto; font-family:var(--latin); font-size:11.5px; color:var(--muted);
-           font-variant-numeric:tabular-nums; }
-  .stamp { font-family:var(--latin); font-size:11px; font-weight:600; color:var(--indigo);
-           border:1px solid var(--indigo); border-radius:5px; padding:0 6px; white-space:nowrap; }
+  .ttitle { font-size:14.5px; font-weight:500; }
+  .tmeta { display:inline-flex; align-items:baseline; gap:8px; font-size:12.5px; color:var(--muted); }
+  .ttime { margin-left:auto; font-size:12.5px; color:var(--muted); }
+  .stamp { font-size:12px; color:var(--accent); border:1px solid var(--accent);
+           border-radius:999px; padding:0 8px; white-space:nowrap; }
   .titems { list-style:none; padding:0; display:grid; gap:5px; }
   .titem { display:grid; grid-template-columns:52px minmax(0,1fr); gap:12px; align-items:baseline; }
-  .titem time { font-family:var(--latin); font-size:12px; color:var(--muted); text-align:right;
-                font-variant-numeric:tabular-nums; }
-  .titem .what { max-width:60ch; }
-  .tnote { color:var(--muted); font-size:13.5px; }
-  /* 收起來的細節：一顆安靜的按鈕，沒有框 */
-  .more { font-family:var(--latin); font-size:12px; letter-spacing:.06em; color:var(--muted);
-          background:none; border:none; padding:3px 0 0 13px; cursor:pointer; text-align:left; }
-  .more:hover { color:var(--indigo); }
+  .titem time { font-size:12.5px; color:var(--muted); text-align:right; }
+  .titem .what { max-width:68ch; }
+  .tnote { color:var(--muted); font-size:13px; }
+
+  /* ---- 右邊的月迷你日曆：顏色越深，那天工作越久 ---- */
+  .cal { flex:1 1 280px; max-width:320px; display:flex; flex-direction:column; gap:12px; }
+  .cal h2 { font-size:14px; font-weight:700; }
+  .cgrid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; font-size:11px;
+           color:var(--muted); text-align:center; }
+  .cgrid .sq { aspect-ratio:1; border-radius:5px; display:flex; align-items:center; justify-content:center;
+               font:inherit; font-size:12px; color:var(--ink); border:none; padding:0; }
+  .cgrid button.sq { cursor:pointer; }
+  .cgrid button.sq:hover { filter:brightness(.95); }
+  .cgrid .sq.l0 { background:var(--side); }
+  .cgrid .sq.l1 { background:color-mix(in srgb, var(--accent) 15%, var(--bg)); }
+  .cgrid .sq.l2 { background:color-mix(in srgb, var(--accent) 40%, var(--bg)); }
+  .cgrid .sq.l3 { background:color-mix(in srgb, var(--accent) 75%, var(--bg)); color:var(--on-accent); }
+  .cgrid .sq.l4 { background:var(--accent); color:var(--on-accent); }
+  .cgrid .sq.today { box-shadow:0 0 0 2px var(--ink); }
+  .cgrid .sq.blank { background:transparent; }
+  .cal .legend { font-size:12px; color:var(--muted); }
 
   /* ---- 月：週一起算的月曆 ---- */
   .month { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px;
-           background:var(--border); border:1px solid var(--border); border-radius:12px;
-           overflow:hidden; }
-  .month .wd { background:var(--card); font-size:12px; color:var(--muted); text-align:center;
-               padding:6px 2px; }
-  .month .mc { background:var(--card); min-height:96px; padding:8px 9px; display:flex;
-               flex-direction:column; gap:4px; border:none; font:inherit; color:inherit;
-               text-align:left; }
+           background:var(--line); overflow:hidden; }
+  .month .wd { background:var(--bg); font-size:12px; color:var(--muted); text-align:center; padding:6px 2px; }
+  .month .mc { background:var(--bg); min-height:96px; padding:8px 9px; display:flex;
+               flex-direction:column; gap:4px; border:none; font:inherit; color:inherit; text-align:left; }
   .month button.mc { cursor:pointer; }
-  .month button.mc:hover { background:#fbfaf6; }
-  .month .mc.blank { background:#f7f6f1; }
-  .month .mc .n { font-family:var(--latin); font-size:17px; font-weight:600;
-                  font-variant-numeric:tabular-nums; }
-  .month .mc .time { font-family:var(--latin); font-size:11px; color:var(--muted);
-                     font-variant-numeric:tabular-nums; }
-  .month .mc .one { font-size:12px; line-height:1.5; overflow:hidden; display:-webkit-box;
+  .month button.mc:hover { background:var(--accent-soft); }
+  .month .mc.blank { background:var(--side); }
+  .month .mc .n { font-size:16px; font-weight:700; }
+  .month .mc .time { font-size:12px; color:var(--muted); }
+  .month .mc .one { font-size:12.5px; line-height:1.5; overflow:hidden; display:-webkit-box;
                     -webkit-box-orient:vertical; -webkit-line-clamp:1; }
-  .month .mc.today { box-shadow:inset 0 0 0 2px var(--indigo); }
-  .month button.mc:focus-visible { box-shadow:inset 0 0 0 2px var(--indigo); outline:none; }
-  .month .mc.today .n { color:var(--indigo); }
+  .month .mc.today { box-shadow:inset 0 0 0 2px var(--accent); }
+  .month button.mc:focus-visible { box-shadow:inset 0 0 0 2px var(--accent); outline:none; }
+  .month .mc.today .n { color:var(--accent); }
 
-  .note { margin-top:16px; color:var(--muted); font-size:13.5px; }
-  .hint { margin-top:22px; color:var(--muted); font-size:13.5px; }
-  .err { margin-top:16px; color:var(--text); font-size:14px; background:var(--card);
-         border:1px solid var(--border); border-left:4px solid var(--indigo); border-radius:8px;
+  .note { margin-top:16px; color:var(--muted); font-size:14px; }
+  .dpanel .note { margin-top:0; }
+  .hint { margin-top:22px; color:var(--muted); font-size:14px; }
+  .err { margin-top:16px; color:var(--ink); font-size:14px; background:var(--bg);
+         border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:8px;
          padding:12px 16px; line-height:1.7; }
-  .err code { font-family:var(--latin); font-size:12.5px; color:var(--muted); }
+  .err code { font:400 12.5px/1.6 var(--code); color:var(--muted); }
 
   @media (max-width:860px) {
-    body { padding:26px 16px 60px; }
-    .spread { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    .cell { border-bottom:1px solid var(--border); min-height:0; max-height:none; }
-    .detail { padding:20px 16px 18px; }
+    .drow { grid-template-columns:52px minmax(0,1fr) auto; gap:10px; padding:10px 8px; }
+    .dpanel { margin-left:0; padding:12px; }
     .titem { grid-template-columns:46px minmax(0,1fr); gap:9px; }
     .month .mc { min-height:62px; padding:6px 4px; }
     .month .mc .n { font-size:15px; }
     .month .mc .time { font-size:10px; white-space:nowrap; }   /* 窄螢幕不讓 2h 40m 斷行 */
     .month .mc .one { display:none; }
-  }
-  @media (max-width:430px) {
-    .spread { grid-template-columns:minmax(0,1fr); }
-    .seg { margin-left:0; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    main { animation:none; }
+    .cal { max-width:none; }
   }
 </style>
 </head>
 <body>
-<header>
-  <h1>工作日誌</h1>
-  <span class="caption" id="caption">載入中…</span>
-  <div class="seg" id="viewSwitch" role="group" aria-label="檢視方式">
-    <button type="button" data-view="d">日</button>
-    <button type="button" data-view="w">週</button>
-    <button type="button" data-view="m">月</button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="main">
+  <div class="ptool">
+    <h1>日誌</h1>
+    <div class="seg" id="viewSwitch" role="group" aria-label="檢視方式">
+      <button type="button" data-view="d">日</button>
+      <button type="button" data-view="w">週</button>
+      <button type="button" data-view="m">月</button>
+    </div>
+    <div class="tr">
+      <span><span id="period">載入中…</span><span id="total"></span></span>
+      <button type="button" class="btn icon" id="prev">‹</button>
+      <button type="button" class="btn icon" id="next">›</button>
+      <button type="button" class="btn" id="today" hidden>回到今天</button>
+    </div>
   </div>
-  <a class="back" href="/">回看板</a>
-</header>
-<div class="rule"></div>
-<nav class="periodbar" id="periodbar" aria-label="切換期間">
-  <button type="button" id="prev"></button>
-  <button type="button" id="next"></button>
-</nav>
-<main id="view"></main>
+  <main class="content" id="view"></main>
+</div>
+<script src="/aw.js"></script>
 <script>
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const view = document.getElementById('view');
-const caption = document.getElementById('caption');
+const caption = document.getElementById('period');
+const totalLabel = document.getElementById('total');
 const viewSwitch = document.getElementById('viewSwitch');
 const prevButton = document.getElementById('prev');
 const nextButton = document.getElementById('next');
+const todayButton = document.getElementById('today');
+const { esc, hueVars, fmtDuration } = AW;
+AW.initShell();
+AW.setActive('diary');
+AW.loadCounts();
+AW.onFilter(() => render());   // 側欄勾選專案後，展開的明細立刻重畫
 
 // 一個月抓一次就留著（journal.json 是唯讀的彙整，不做輪詢）。
 const CACHE = new Map();     // "YYYY-MM" -> Map<"YYYY-MM-DD", day>
@@ -210,19 +162,6 @@ let renderToken = 0;         // 換頁比抓資料快時，只讓最後一次 re
 let expanded = null;         // 週視圖底下展開的那一天
 const openGroups = new Set();  // 「還有 N 項」已展開的 `日期|專案`，這一頁活著就記著
 let focusGroup = null;         // 展開／收合後把焦點還給那顆按鈕
-
-function esc(text) {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function fmtDuration(seconds) {
-  const minutes = Math.floor((seconds || 0) / 60);
-  if (minutes < 1) return '<1m';
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
-}
 
 /* ---- 日期都用本地時間算：字串 YYYY-MM-DD 進出，中間走 new Date(y, m-1, d) ---- */
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -342,39 +281,6 @@ function loadDays(route) {
   });
 }
 
-/* ---- 螢光筆 ----
-   有 LLM 挑出來的 mark 就畫那一段（第一次出現的位置）；沒有的話退回過渡規則：
-   整個第一句（到第一個「；」為止）都畫上，長度交給格子的 line-clamp 管。 */
-function headlineHtml(text, mark) {
-  const line = String(text || '');
-  if (!line) return '';
-  const needle = String(mark || '');
-  if (needle) {
-    const at = line.indexOf(needle);
-    if (at !== -1) {                    // 先 esc 再包 <mark>，三段分開跳脫
-      return esc(line.slice(0, at)) + `<mark>${esc(needle)}</mark>` +
-        esc(line.slice(at + needle.length));
-    }
-  }
-  const semicolon = line.indexOf('；');
-  let cut = semicolon === -1 ? line.length : semicolon;
-  while (cut > 1 && '。，、；'.includes(line[cut - 1])) cut -= 1;   // 螢光筆不畫句號
-  return `<mark>${esc(line.slice(0, cut))}</mark>${esc(line.slice(cut))}`;
-}
-
-// 跟看板同一個雜湊，同一個專案在兩邊是同一個顏色。
-function projectHue(name) {
-  let hash = 0;
-  for (const ch of String(name).toLowerCase()) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-  return hash % 360;
-}
-
-function hueVars(name) {
-  const hue = projectHue(name);
-  return `--phue:hsla(${hue},55%,45%,.55); --phue-text:hsl(${hue},55%,32%); ` +
-    `--phue-edge:hsla(${hue},55%,45%,.45); --phue-bg:hsla(${hue},60%,55%,.10)`;
-}
-
 /* ---- 一天的明細：先分專案，專案裡先完成、後進行中 ---- */
 function dayGroups(day) {
   const groups = new Map();
@@ -399,7 +305,8 @@ function taskHtml(task) {
     if (Number.isNaN(right)) return -1;
     return left - right;
   });
-  const meta = [task.id, task.agent ? `via ${task.agent}` : null].filter(Boolean).join(' · ');
+  const meta = `<span class="code">${esc(task.id)}</span>` +
+    (task.agent ? `<span>${esc(task.agent)}</span>` : '');
   const stamp = task.done_today ? '<span class="stamp">完成</span>' : '';
   const lines = items.map(item => {
     const time = item.at ? new Date(item.at) : null;
@@ -409,7 +316,7 @@ function taskHtml(task) {
       `<span class="what">${esc(item.text)}</span></li>`;
   }).join('');
   return '<article class="tcard"><div class="ttop">' +
-    `<span class="ttitle">${esc(task.title)}</span><span class="tmeta">${esc(meta)}</span>${stamp}` +
+    `<span class="ttitle">${esc(task.title)}</span><span class="tmeta">${meta}</span>${stamp}` +
     `<span class="ttime">${esc(fmtDuration(task.seconds))}</span></div>` +
     (lines ? `<ul class="titems">${lines}</ul>`
       : '<p class="tnote">這個任務今天只有計時，沒有寫下細節。</p>') +
@@ -435,16 +342,18 @@ function rawCount(group) {
     .reduce((total, task) => total + Math.max((task.items || []).length, 1), 0);
 }
 
-/* v4：一個專案最多三個主題句（沒有 mark、沒有顏色），原始紀錄收在「原始紀錄 N 條」後面。
+/* 一個專案最多三個主題句，原始紀錄收在標題列右邊的「原始紀錄 N 條」後面。
    模型略過的專案（或後端還沒升級）就只剩那顆按鈕，不留空行。 */
 function groupHtml(group, dayKey, entry) {
-  const head = `<div class="phead"><span class="swatch"></span>` +
-    `<span class="pname">${esc(group.project)}</span>` +
-    `<span class="ptime">${esc(fmtDuration(group.seconds))}</span></div>`;
-  const open = `<section class="pgroup" style="${hueVars(group.project)}">`;
-
   const key = `${dayKey}|${group.project}`;
   const shown = openGroups.has(key);
+  const count = rawCount(group);
+  const toggle = count
+    ? `<button type="button" class="btn quiet more" data-group="${esc(key)}">` +
+      `${shown ? '收起原始紀錄' : `原始紀錄 ${count} 條`}</button>`
+    : '';
+  const head = `<div class="phead"><span class="proj" style="${hueVars(group.project)}">${esc(group.project)}</span>` +
+    `<span class="ptime">${esc(fmtDuration(group.seconds))}</span>${toggle}</div>`;
   const bullets = (entry && Array.isArray(entry.bullets) ? entry.bullets : [])
     .map(line => String(line ?? '').trim())
     .filter(Boolean)
@@ -452,64 +361,125 @@ function groupHtml(group, dayKey, entry) {
   const body = bullets.length
     ? `<ul class="phl">${bullets.map(line => `<li>${esc(line)}</li>`).join('')}</ul>`
     : '';
-  const count = rawCount(group);
-  const toggle = count
-    ? `<button type="button" class="more" data-group="${esc(key)}">` +
-      `${shown ? '收起原始紀錄' : `原始紀錄 ${count} 條`}</button>`
-    : '';
-  return `${open}${head}${body}${toggle}${shown ? `<div class="raw">${rawHtml(group)}</div>` : ''}</section>`;
+  return `<section class="pgroup">${head}${body}${shown ? `<div class="raw">${rawHtml(group)}</div>` : ''}</section>`;
 }
 
-function detailHtml(date, day) {
-  const label = `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 · 星期${WEEKDAYS[weekdayIndex(date)]}`;
-  if (!day) {
-    return '<section class="detail"><div class="head">' +
-      `<span class="d">${date.getDate()}</span><span class="wk">${esc(label)}</span></div>` +
-      '<p class="note">沒有工作紀錄</p></section>';
-  }
-  const tasks = day.tasks || [];
-  const projects = new Set(tasks.map(task => task.project).filter(Boolean));
-  const summary = `工作 <b>${esc(fmtDuration(day.seconds))}</b> · ${tasks.length} 個任務` +
-    (projects.size ? ` · ${projects.size} 個專案` : '');
-  const headline = day.headline
-    ? `<p class="hl">${headlineHtml(day.headline, day.mark)}</p>` : '';
+// 一天的那一列：日期、一句話、時數。週視圖是按鈕，日視圖只是一列字。
+function dayRowHtml(date, day, selected, asButton) {
+  const key = ymd(date);
+  const classes = ['drow'];
+  if (key === todayYmd()) classes.push('today');
+  if (selected) classes.push('on');
+  const time = day ? fmtDuration(day.seconds) : '';
+  const text = day
+    ? (day.headline ? `<span class="hl">${esc(day.headline)}</span>`
+      : `<span class="hl rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
+    : '<span class="hl rest">—</span>';
+  const inner = `<span class="dn"><span class="n">${date.getDate()}</span>` +
+    `<span class="w">${WEEKDAYS[weekdayIndex(date)]}</span></span>${text}` +
+    `<span class="time">${esc(time)}</span>`;
+  return asButton
+    ? `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}" aria-pressed="${selected}">${inner}</button>`
+    : `<div class="${classes.join(' ')}">${inner}</div>`;
+}
+
+// 展開的明細：先分專案（跟清單、看板同一個色相），被側欄篩掉的專案不畫。
+function panelHtml(date, day) {
+  if (!day) return '<div class="dpanel"><p class="note">沒有工作紀錄</p></div>';
   const entries = new Map((day.summary || []).map(entry => [entry.project, entry]));
-  const groups = dayGroups(day)
+  const all = dayGroups(day);
+  const groups = all.filter(group => !AW.isHidden(group.project))
     .map(group => groupHtml(group, ymd(date), entries.get(group.project))).join('');
-  return '<section class="detail"><div class="head">' +
-    `<span class="d">${date.getDate()}</span><span class="wk">${esc(label)}</span>` +
-    `<span class="tt">${summary}</span></div>${headline}` +
-    (groups ? `<div class="groups">${groups}</div>` : '<p class="note">這一天沒有任務紀錄。</p>') +
-    '</section>';
+  let note = '這一天沒有任務紀錄。';
+  if (all.length && AW.allHidden()) note = AW.ALL_HIDDEN_TEXT;
+  else if (all.length) note = '這一天的紀錄都在被篩掉的專案裡。';
+  return `<div class="dpanel">${groups || `<p class="note">${note}</p>`}</div>`;
+}
+
+/* ---- 右側的月迷你日曆 ---- */
+function shadeLevel(seconds) {
+  const minutes = (seconds || 0) / 60;
+  if (!minutes) return 0;
+  if (minutes < 60) return 1;
+  if (minutes < 240) return 2;
+  if (minutes < 600) return 3;
+  return 4;
+}
+
+function calendarHtml(monthDate, days) {
+  const lead = weekdayIndex(monthDate);
+  const daysInMonth = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 0).getDate();
+  const today = todayYmd();
+  let cells = WEEKDAYS.map(name => `<span>${name}</span>`).join('');
+  for (let i = 0; i < lead; i++) cells += '<span class="sq blank"></span>';
+  for (let n = 1; n <= daysInMonth; n++) {
+    const date = new Date(monthDate.getFullYear(), monthDate.getMonth(), n);
+    const key = ymd(date);
+    const day = days.get(key);
+    const label = `${monthDate.getMonth() + 1} 月 ${n} 日${day ? ` · ${fmtDuration(day.seconds)}` : ''}`;
+    cells += `<button type="button" class="sq l${shadeLevel(day && day.seconds)}${key === today ? ' today' : ''}"` +
+      ` data-date="${esc(key)}" title="${esc(label)}" aria-label="${esc(label)}">${n}</button>`;
+  }
+  return `<aside class="cal" aria-label="${monthDate.getMonth() + 1} 月"><h2>${monthDate.getFullYear()} 年 ` +
+    `${monthDate.getMonth() + 1} 月</h2><div class="cgrid">${cells}</div>` +
+    '<p class="legend">顏色越深，那天工作時間越長。</p></aside>';
 }
 
 /* ---- 三個視圖 ---- */
 // 標題與前後鍵不等資料：抓不到 journal.json 時它們也要說得出現在停在哪一天。
 function describe(route) {
   const date = route.date;
+  totalLabel.textContent = '';
   if (route.kind === 'd') {
     caption.textContent =
       `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日 · 星期${WEEKDAYS[weekdayIndex(date)]}`;
-    prevButton.textContent = '← 前一天';
-    nextButton.textContent = '後一天 →';
+    labelNav('前一天', '後一天');
     return;
   }
   if (route.kind === 'm') {
     caption.textContent = `${date.getFullYear()} 年 ${date.getMonth() + 1} 月`;
-    prevButton.textContent = '← 上一月';
-    nextButton.textContent = '下一月 →';
+    labelNav('上一月', '下一月');
     return;
   }
   const sunday = addDays(date, 6);
   const sameMonth = date.getMonth() === sunday.getMonth();
-  caption.textContent = `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日 – ` +
+  caption.textContent = `${date.getMonth() + 1} 月 ${date.getDate()} 日 – ` +
     (sameMonth ? `${sunday.getDate()} 日` : `${sunday.getMonth() + 1} 月 ${sunday.getDate()} 日`);
-  prevButton.textContent = '← 上一週';
-  nextButton.textContent = '下一週 →';
+  labelNav('上一週', '下一週');
+}
+
+// 這一期的工時合計：日／週／月各自把期間裡每一天的秒數加起來，完全沒資料就不寫。
+function showTotal(route, days) {
+  let keys;
+  if (route.kind === 'd') keys = [ymd(route.date)];
+  else if (route.kind === 'w') keys = Array.from({ length: 7 }, (_, i) => ymd(addDays(route.date, i)));
+  else keys = [...days.keys()].filter(key => key.startsWith(ym(route.date)));
+  const present = keys.map(key => days.get(key)).filter(Boolean);
+  const seconds = present.reduce((sum, day) => sum + (day.seconds || 0), 0);
+  totalLabel.textContent = present.length && seconds ? `工作 ${fmtDuration(seconds)}` : '';
+}
+
+// ‹ › 只是符號，說得出名字的標籤放在 aria-label 與 title。
+function labelNav(prev, next) {
+  prevButton.setAttribute('aria-label', prev);
+  prevButton.title = prev;
+  nextButton.setAttribute('aria-label', next);
+  nextButton.title = next;
+}
+
+// 目前這一期有沒有包含今天：有的話不需要「回到今天」。
+function containsToday(route) {
+  const today = new Date();
+  if (route.kind === 'd') return ymd(route.date) === ymd(today);
+  if (route.kind === 'm') return ym(route.date) === ym(today);
+  return ymd(mondayOf(today)) === ymd(route.date);
 }
 
 function renderDaily(route, days) {
-  view.innerHTML = detailHtml(route.date, days.get(ymd(route.date)));
+  const day = days.get(ymd(route.date));
+  view.innerHTML = '<div class="jlayout"><div class="jmain">' +
+    dayRowHtml(route.date, day, true, false) + panelHtml(route.date, day) + '</div>' +
+    calendarHtml(new Date(route.date.getFullYear(), route.date.getMonth(), 1), days) + '</div>';
 }
 
 function renderWeekly(route, days) {
@@ -524,31 +494,20 @@ function renderWeekly(route, days) {
       : (withData.length ? withData[withData.length - 1] : null);
   }
 
-  const cells = dates.map(date => {
+  // 新的在上面：週日排最前面。
+  let rows = '';
+  for (const date of [...dates].reverse()) {
     const key = ymd(date);
-    const day = days.get(key);
-    const classes = ['cell'];
-    if (key === today) classes.push('today');
-    if (key === expanded) classes.push('on');
-    const time = day ? fmtDuration(day.seconds) : '';
-    // 格子是 <button>，裡面只能放 phrasing content，所以用 span 不用 p。
-    const body = day
-      ? (day.headline
-        ? `<span class="hl">${headlineHtml(day.headline, day.mark)}</span>`
-        : `<span class="rest">工作 ${esc(fmtDuration(day.seconds))}</span>`)
-      : '<span class="rest">—</span>';
-    return `<button type="button" class="${classes.join(' ')}" data-date="${esc(key)}"` +
-      ` aria-pressed="${key === expanded}">` +
-      `<span class="top"><span class="n">${date.getDate()}</span>` +
-      `<span class="w">${WEEKDAYS[weekdayIndex(date)]}</span>` +
-      `<span class="time">${esc(time)}</span></span>${body}</button>`;
-  }).join('');
-
-  let below = '';
-  if (!withData.length) below = '<p class="note">這一週還沒有紀錄</p>';
-  else if (expanded) below = detailHtml(parseYmd(expanded), days.get(expanded));
-  else below = '<p class="hint">點一天看那天的細節。</p>';
-  view.innerHTML = `<div class="spread">${cells}</div>${below}`;
+    if (key > today) continue;   // 還沒到的日子不畫空列
+    rows += dayRowHtml(date, days.get(key), key === expanded, true);
+    if (key === expanded) rows += panelHtml(date, days.get(key));
+  }
+  let note = '';
+  if (!withData.length) note = '<p class="note">這一週還沒有紀錄</p>';
+  else if (!expanded) note = '<p class="hint">點一天看那天的細節。</p>';
+  const shown = parseYmd(expanded) || monday;
+  view.innerHTML = `<div class="jlayout"><div class="jmain">${rows}${note}</div>` +
+    `${calendarHtml(new Date(shown.getFullYear(), shown.getMonth(), 1), days)}</div>`;
 }
 
 function renderMonthly(route, days) {
@@ -574,7 +533,7 @@ function renderMonthly(route, days) {
   }
   const tail = (7 - ((lead + daysInMonth) % 7)) % 7;
   for (let i = 0; i < tail; i++) cells += '<div class="mc blank"></div>';
-  view.innerHTML = `<div class="month">${cells}</div>` +
+  view.innerHTML = `<div class="panel month">${cells}</div>` +
     (any ? '' : '<p class="note">這個月還沒有紀錄</p>');
 }
 
@@ -596,8 +555,10 @@ function render() {
   const token = ++renderToken;
   markSwitch(route.kind);
   describe(route);
+  todayButton.hidden = containsToday(route);
   loadDays(route).then(days => {
     if (token !== renderToken) return;
+    showTotal(route, days);
     if (route.kind === 'd') renderDaily(route, days);
     else if (route.kind === 'm') renderMonthly(route, days);
     else renderWeekly(route, days);
@@ -634,9 +595,15 @@ view.addEventListener('click', event => {
   const cell = event.target.closest('button[data-date]');
   if (!cell) return;
   const route = currentRoute();
-  if (route.kind === 'm') { goto('d', parseYmd(cell.dataset.date)); return; }
+  // 月曆格與迷你日曆都是「看那一天」：換到日視圖。
+  if (route.kind === 'm' || cell.closest('.cal')) { expanded = null; goto('d', parseYmd(cell.dataset.date)); return; }
   expanded = cell.dataset.date;          // 週視圖：就地展開那一天
   render();
+});
+
+todayButton.addEventListener('click', () => {
+  expanded = null;
+  goto(currentRoute().kind, new Date());
 });
 
 prevButton.addEventListener('click', () => step(-1));

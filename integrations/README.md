@@ -6,8 +6,9 @@ into place, so editing them here updates every agent at once:
 
 | Path | Installed as | Purpose |
 |---|---|---|
-| `claude-skill/` | `~/.claude/skills/aw` | Claude Code skill: when and how to run `aw` |
-| `codex-skill/` | `~/.codex/skills/aw` | Codex skill (`$aw`), same rules adapted |
+| `claude-skill/` | `~/.claude/skills/aw` | Claude Code skill: task cues + `aw milestone` global view workflow |
+| `codex-skill/` | `~/.codex/skills/aw` | Codex skill (`$aw`): task cues + `aw milestone` global view workflow |
+| `agy-skill/` | `~/.gemini/config/skills/aw` | Antigravity CLI (`agy`) skill: task cues + `aw milestone` global view workflow |
 | `hooks/aw-session-start.sh` | `~/.claude/hooks/` | Injects the worktree's tasks + integration rules at session start; shared by Claude and Codex (pass `codex` as the first argument) |
 | `hooks/aw-stop-reminder.sh` | `~/.claude/hooks/` | Blocks a stopping session once when its tasks are >30 min stale |
 | `hooks/aw-ping.sh` | `~/.claude/hooks/` | Heartbeat: records active time for the task this conversation is writing (shared by Claude and Codex). Wire it on PostToolUse (every tool call) AND UserPromptSubmit + Stop (turn boundaries), so a turn's lead-in and tail count too and totals converge with the agent's own "worked for N" number |
@@ -39,6 +40,11 @@ session-start command ending in `... aw-session-start.sh' codex` so the
 injected instructions tell Codex to pass `--agent codex --session-id <id>`
 explicitly (Claude sessions auto-detect via `CLAUDE_CODE_SESSION_ID`).
 
+For Antigravity CLI (`agy`), no manual hook wiring is needed for the skill:
+`agy` automatically discovers global skills under
+`~/.gemini/config/skills/<name>/SKILL.md` once `./install.sh` creates the
+symlink.
+
 Merge into the existing arrays — both files may already carry hooks from
 other tools.
 
@@ -51,5 +57,11 @@ other tools.
   with a 20-minute sentinel file (`$AW_HOME/.stop-reminder-stamp`), so it can
   never block in a loop.
 - Cue style rules (natural Taiwanese Mandarin full sentences, no telegraphic
-  compression) are duplicated into both skills and the session-start hook on
-  purpose: the hook covers sessions where the skill never triggers.
+  compression) are duplicated into all three skills (`claude-skill`,
+  `codex-skill`, `agy-skill`) and the session-start hook on purpose: the hook
+  covers sessions where the skill never triggers.
+- Milestone workflow rules (only use milestones for multi-session / multi-PR
+  initiatives; Plan → Map via `aw milestone sync`, Spec → DoD via
+  `aw milestone checks --set`, Execution → Auto-progress via
+  `aw milestone check` / `aw milestone stage`) are documented across all three
+  skills so every agent keeps `/milestones` current without manual PM work.

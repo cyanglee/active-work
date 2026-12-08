@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install the aw binary and wire the Claude Code / Codex integrations.
+# Install the aw binary and wire the Claude Code / Codex / Antigravity CLI (agy) integrations.
 # Integrations are symlinked back into this repository, so `git pull`
 # updates the skills and hooks everywhere at once.
 set -euo pipefail
@@ -32,6 +32,13 @@ if [ -d "$HOME/.codex" ]; then
   link "$REPO/integrations/codex-skill" "$HOME/.codex/skills/aw"
 else
   echo "==> Skipping Codex integration (~/.codex not found)"
+fi
+
+if [ -d "$HOME/.gemini/config" ] || command -v agy >/dev/null 2>&1; then
+  echo "==> Linking Antigravity CLI (agy) integration"
+  link "$REPO/integrations/agy-skill" "$HOME/.gemini/config/skills/aw"
+else
+  echo "==> Skipping Antigravity CLI (agy) integration (~/.gemini/config not found and agy not on PATH)"
 fi
 
 if [ "$(uname)" = "Darwin" ]; then

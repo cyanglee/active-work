@@ -192,6 +192,28 @@ fn time_groups_tasks_by_project_with_subtotals() {
 }
 
 #[test]
+fn time_merges_heartbeats_up_to_fifteen_minutes_apart_by_default() {
+    let home = tempdir().unwrap();
+    let started = aw(home.path(), &["start", "CB-1", "--title", "Rounding"]);
+    assert!(started.status.success(), "{}", stderr(&started));
+    // 500s apart: more than the old 5 minute gap, well inside the 15 minute one.
+    std::fs::write(home.path().join("heartbeats/CB-1.log"), "1000\n1500\n").unwrap();
+
+    let default = aw(home.path(), &["time"]);
+    assert!(default.status.success(), "{}", stderr(&default));
+    let text = stdout(&default);
+    assert!(text.contains("gap 15m"), "{text}");
+    assert!(text.contains("CB-1"), "{text}");
+    assert!(text.contains("8m  total"), "{text}");
+
+    let narrow = aw(home.path(), &["time", "--gap", "300"]);
+    assert!(narrow.status.success(), "{}", stderr(&narrow));
+    let text = stdout(&narrow);
+    assert!(text.contains("No recorded time."), "{text}");
+    assert!(!text.contains("CB-1"), "{text}");
+}
+
+#[test]
 fn details_accumulate_and_show_as_bullets_in_time_report() {
     let home = tempdir().unwrap();
     aw(

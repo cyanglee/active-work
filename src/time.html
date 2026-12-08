@@ -1,0 +1,718 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>時間 — aw</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%230E7C7B%22/><text x=%2250%22 y=%2268%22 font-size=%2252%22 font-weight=%22700%22 font-family=%22sans-serif%22 text-anchor=%22middle%22 fill=%22white%22>aw</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/aw.css">
+<style>
+  /* 共用的 token、側欄與元件在 /aw.css；這裡只放時間頁自己的版面。 */
+  #view { display:flex; flex-direction:column; gap:28px; overflow-wrap:anywhere; }
+  #period { color:var(--muted); white-space:nowrap; }
+  .ptool .seg { margin-left:4px; }
+  .dates { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .dates label { display:flex; align-items:center; gap:6px; color:var(--muted); }
+  .dates input[type=date] { font:inherit; color:var(--ink); border:1px solid var(--line); border-radius:6px;
+                            padding:4px 8px; background:var(--bg); }
+
+  /* ---- 總覽 ---- */
+  .sum { display:flex; flex-wrap:wrap; gap:20px 48px; align-items:flex-end; }
+  .stat { display:flex; flex-direction:column; gap:4px; }
+  .stat .k { color:var(--muted); font-size:13px; }
+  .stat .big { font-size:40px; font-weight:700; line-height:1.1; }
+  .stat .mid { font-size:22px; font-weight:500; }
+  .stat .mid.dim { color:var(--soft); }
+  .stat .mid.bill { color:var(--accent); }
+  .stat .sub { font-size:13px; font-weight:400; color:var(--muted); margin-left:6px; }
+
+  /* ---- 每天的時間：堆疊長條 ---- */
+  .sec { display:flex; flex-direction:column; gap:12px; min-width:0; }
+  .sec h2 { font-size:15px; font-weight:700; }
+  .lhead { display:flex; align-items:center; gap:8px 18px; flex-wrap:wrap; }
+  .lg { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--soft); }
+  .lg i { width:10px; height:10px; border-radius:3px; background:var(--phue); flex:none; }
+  .lg i.other, .seg-other { background:#B8BCC4; }
+  .chart { display:grid; grid-template-columns:44px minmax(0,1fr); gap:8px; }
+  .yax { display:flex; flex-direction:column; justify-content:space-between; height:200px;
+         font-size:11px; color:var(--muted); text-align:right; line-height:1; }
+  .plot { position:relative; height:200px; border-bottom:1px solid #C9CBC6; display:grid;
+          grid-template-columns:repeat(var(--cols),minmax(0,1fr)); gap:var(--cgap,4px); align-items:end; }
+  .grid { position:absolute; inset:0; pointer-events:none;
+          background:linear-gradient(#EFEFEC 1px, transparent 1px) 0 0 / 100% var(--tile); }
+  .col { position:relative; display:flex; flex-direction:column-reverse; gap:1px; min-height:0; }
+  .col span { display:block; min-height:2px; background:var(--phue); }
+  .col span:last-child { border-radius:3px 3px 0 0; }
+  .col span.seg-other { background:#B8BCC4; }
+  .xax { display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); gap:var(--cgap,4px);
+         font-size:11px; color:var(--muted); text-align:center; }
+  .xax span { white-space:nowrap; overflow:visible; min-width:0; }
+  .xax span.now { color:var(--ink); font-weight:700; }
+
+  /* ---- 專案表 ---- */
+  .lay { display:flex; flex-wrap:wrap; gap:28px; align-items:flex-start; }
+  .tbl { flex:3 1 560px; min-width:0; display:flex; flex-direction:column; gap:10px; }
+  .tbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .tbar h2 { font-size:15px; font-weight:700; margin-right:auto; }
+  .box { border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .trow { --cols:minmax(170px,1.7fr) minmax(0,1.4fr) 80px 48px 56px 92px;
+          display:grid; grid-template-columns:var(--cols); gap:14px; align-items:center; padding:10px 16px;
+          border-bottom:1px solid #F0F0ED; }
+  .trow.hd { padding:12px 16px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); }
+  .trow.row { cursor:pointer; }
+  .trow.row:hover { background:color-mix(in srgb, var(--ink) 3%, transparent); }
+  .trow.row.open { background:#FAFAF9; border-bottom-color:transparent; }
+  .trow .r { text-align:right; }
+  .trow .cn { color:var(--muted); }
+  .cname { display:flex; align-items:center; gap:8px; min-width:0; }
+  .cname .ex { display:flex; align-items:center; gap:8px; min-width:0; font:inherit; font-weight:500;
+               color:var(--ink); background:none; border:none; padding:0; cursor:pointer; text-align:left; }
+  .cname .ex .nm { min-width:0; white-space:normal; }
+  .cname .ex .nm .w { white-space:nowrap; }   /* 名字裡的「-」不換行，只在空白處換 */
+  .cname .dot { width:8px; height:8px; border-radius:50%; background:var(--phue); flex:none; }
+  .btag { flex:none; font-size:11px; line-height:1.5; padding:0 7px; border-radius:999px;
+          color:var(--accent); background:var(--accent-soft); border:1px solid color-mix(in srgb, var(--accent) 35%, var(--bg)); }
+  .bar { display:block; height:8px; background:#F0F0ED; border-radius:4px; overflow:hidden; }
+  .bar i { display:block; height:8px; background:var(--phue); border-radius:4px; }
+  .tg { font:400 12px/1.5 var(--text); color:var(--muted); background:var(--bg); border:1px solid var(--line);
+        border-radius:999px; padding:1px 10px; cursor:pointer; white-space:nowrap; justify-self:end; }
+  .tg:hover:not([disabled]) { border-color:var(--accent); color:var(--accent); }
+  .tg[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+  .tg[disabled] { opacity:.5; cursor:default; }
+  .tlist { padding:4px 16px 14px 32px; display:flex; flex-direction:column; gap:2px; background:#FAFAF9;
+           border-bottom:1px solid var(--line); }
+  .tk { display:grid; grid-template-columns:76px minmax(0,1fr) 84px; gap:12px; padding:5px 0; font-size:13px;
+        align-items:baseline; }
+  .tk .id { font:400 12px/1.6 var(--code); color:var(--muted); }
+  .tk .ti { color:var(--soft); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tk .tt { text-align:right; }
+  .tlist .btn.quiet { align-self:flex-start; padding-top:4px; }
+  .trow.ft { background:var(--side); border-bottom:none; font-weight:500; }
+  .trow.ft + .trow.ft { border-top:1px solid var(--line); }
+  .trow.ft .sub { font-weight:400; color:var(--muted); }
+
+  /* ---- 熱力圖 ---- */
+  .heatc { flex:2 1 380px; min-width:0; display:flex; flex-direction:column; gap:10px; }
+  .heatc h2 { font-size:15px; font-weight:700; }
+  .heat { display:grid; grid-template-columns:22px repeat(24,minmax(0,1fr)); gap:2px; font-size:10px; color:var(--muted); }
+  .heat .c { aspect-ratio:1; border-radius:3px; }
+  .heat .h { text-align:center; white-space:nowrap; overflow:visible; }
+  .heat .w { display:flex; align-items:center; font-size:11px; }
+  .hleg { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:12px; color:var(--muted); }
+  .hleg i { width:14px; height:14px; border-radius:3px; }
+  .hleg span:last-child { margin-left:auto; }
+
+  /* ---- 匯出工時報表：工具列下面的面板，不是 modal ---- */
+  .xpanel { margin:20px 28px 0; padding:16px 18px; display:flex; flex-direction:column; gap:12px; min-width:0;
+            border:1px solid var(--line); border-radius:10px; background:var(--bg); }
+  .xpanel .xline { font-size:15px; font-weight:500; }
+  .xpanel .xomit { font-size:13px; color:var(--ask-ink); background:var(--ask-bg); border-radius:8px; padding:8px 12px; line-height:1.7;
+                    max-height:170px; overflow:auto; }
+  .xpanel .xscope { font-size:13px; color:var(--muted); }
+  .xbox { max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+  .xtbl { width:100%; min-width:640px; table-layout:fixed; border-collapse:collapse; font-size:13px; }
+  .xtbl col.cd { width:104px; } .xtbl col.ch { width:56px; } .xtbl col.ce { width:52px; } .xtbl col.cn { width:30%; }
+  .xtbl th { position:sticky; top:0; background:var(--side); text-align:left; font-weight:500;
+             color:var(--muted); padding:7px 10px; white-space:nowrap; }
+  .xtbl td { padding:6px 10px; border-top:1px solid #F0F0ED; vertical-align:top; overflow-wrap:anywhere; }
+  .xtbl td.h, .xtbl th:nth-child(3) { text-align:right; }
+  .xtbl td.h { white-space:nowrap; }
+  .xtbl td.d { white-space:nowrap; color:var(--soft); }
+  .xtbl td.n { color:var(--muted); }
+  .xtbl td.n div { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+  .xtbl td.e { color:var(--muted); }
+  .xact { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+  .xact a.btn { text-decoration:none; }
+  .xmsg { font-size:13px; color:var(--accent); }
+  .xmsg.bad { color:var(--error); }
+  .note { color:var(--muted); font-size:14px; }
+  .err { color:var(--ink); font-size:14px; background:var(--bg); border:1px solid var(--line);
+         border-left:4px solid var(--accent); border-radius:8px; padding:12px 16px; line-height:1.7; }
+  .err code { font:400 12.5px/1.6 var(--code); color:var(--muted); }
+
+  @media (max-width:860px) {
+    .stat .big { font-size:34px; }
+    .trow { --cols:minmax(0,1fr) 72px 44px 88px; gap:10px; padding:10px 12px; }
+    .trow .c-bar, .trow .c-n { display:none; }
+    .btag { display:none; }   /* 窄螢幕名字要留空間；右邊的「可請款」開關本來就亮著 */
+    .tlist { padding-left:16px; }
+    .tk { grid-template-columns:60px minmax(0,1fr) 70px; gap:8px; }
+    .ptool .seg button { padding:3px 8px; font-size:13px; }
+  }
+</style>
+</head>
+<body>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="main">
+  <div class="ptool">
+    <h1>時間</h1>
+    <div class="seg" id="presets" role="group" aria-label="範圍"></div>
+    <div class="tr">
+      <div class="dates" id="dates" hidden>
+        <label>從<input type="date" id="from"></label>
+        <label>到<input type="date" id="to"></label>
+      </div>
+      <span id="period"></span>
+      <button type="button" class="btn" id="exportBtn" aria-expanded="false" aria-controls="export">匯出工時報表</button>
+      <button type="button" class="btn icon" id="prev" aria-label="上一段">‹</button>
+      <button type="button" class="btn icon" id="next" aria-label="下一段">›</button>
+    </div>
+  </div>
+  <section class="xpanel" id="export" aria-label="匯出工時報表" hidden></section>
+  <main class="content" id="view"></main>
+</div>
+<script src="/aw.js"></script>
+<script>
+const { esc, fmtDuration } = AW;
+const view = document.getElementById('view');
+const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const PRESETS = [['week', '本週'], ['month', '本月'], ['lastmonth', '上個月'], ['d30', '近 30 天'],
+                 ['year', '今年'], ['custom', '自訂']];
+const TOP_PROJECTS = 5;        // 長條圖最多單獨列幾個專案，其餘併成「其他」
+const WEEKLY_OVER_DAYS = 62;   // 超過這麼多天，長條圖改成一週一欄
+const CHART_HEIGHT = 200;      // 要跟 CSS 的 .plot 高度一致
+const TASKS_SHOWN = 8;         // 展開專案時先列幾個任務
+
+AW.initShell();
+AW.setActive('time');
+AW.loadCounts();   // 側欄的專案清單；時間分頁自己的「今天」字樣另外算
+
+/* ---- 日期都用本地時間算：字串 YYYY-MM-DD 進出，中間走 new Date(y, m-1, d) ---- */
+const pad = n => String(n).padStart(2, '0');
+const ymd = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+function parseYmd(text) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text || ''));
+  if (!m) return null;
+  const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  // new Date 會把 2026-02-30 滾成 3 月 2 日；滾過的不算合法日期。
+  return date.getMonth() === Number(m[2]) - 1 && date.getDate() === Number(m[3]) ? date : null;
+}
+const addDays = (date, days) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+const addMonths = (date, months) => new Date(date.getFullYear(), date.getMonth() + months, 1);
+const weekdayIndex = date => (date.getDay() + 6) % 7;   // 0 = 週一
+const mondayOf = date => addDays(date, -weekdayIndex(date));
+const startOfToday = () => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), now.getDate()); };
+/* ---- 專案顏色：長條圖裡色相太接近的兩個專案要分得開 ----
+   後面（時間較少）的那個每次轉 137.5°，直到離前面每一個都至少 40°。
+   圖例、長條、專案表的色點都用調整後的色相，同一個專案在這頁只有一種顏色。 */
+const MIN_HUE_GAP = 40;
+const hueAdjust = new Map();
+const hueDistance = (a, b) => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
+function adjustHues(names) {
+  hueAdjust.clear();
+  const used = [];
+  for (const name of names) {
+    let hue = AW.projectHue(name);
+    for (let turns = 0; turns < 24 && used.some(other => hueDistance(hue, other) < MIN_HUE_GAP); turns++) {
+      hue = (hue + 137.5) % 360;
+    }
+    hueAdjust.set(name, hue);
+    used.push(hue);
+  }
+}
+function hueVars(name) {
+  const hue = hueAdjust.has(name) ? hueAdjust.get(name) : AW.projectHue(name);
+  return `--phue:hsl(${hue},55%,42%); --ptint:hsl(${hue},55%,92%)`;
+}
+// 0 秒寫 0m（fmtDuration 會寫 <1m，放在帳上看起來像有時間）。
+const dur = seconds => (seconds > 0 ? fmtDuration(seconds) : '0m');
+
+/* ---- 路由：#/r/<preset>[/<偏移>]（預設本月）、#/c/<from>/<to>（自訂） ----
+   偏移是 ‹ › 走了幾個單位：-1 = 上一個週／月／年／30 天。 */
+function currentRoute() {
+  const hash = location.hash || '';
+  const custom = /^#\/c\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/.exec(hash);
+  if (custom && parseYmd(custom[1]) && parseYmd(custom[2])) {
+    return { preset: 'custom', from: custom[1], to: custom[2] };
+  }
+  const preset = /^#\/r\/(week|month|lastmonth|d30|year)(?:\/(-?\d{1,4}))?$/.exec(hash);
+  if (preset) return { preset: preset[1], offset: Number(preset[2] || 0) };
+  return { preset: 'month', offset: 0 };
+}
+function hashFor(route) {
+  if (route.preset === 'custom') return `#/c/${route.from}/${route.to}`;
+  return route.offset ? `#/r/${route.preset}/${route.offset}` : `#/r/${route.preset}`;
+}
+function rangeFor(route) {
+  const today = startOfToday();
+  const n = route.offset || 0;
+  if (route.preset === 'week') { const s = addDays(mondayOf(today), n * 7); return [s, addDays(s, 6)]; }
+  if (route.preset === 'month' || route.preset === 'lastmonth') {
+    const s = addMonths(today, n + (route.preset === 'lastmonth' ? -1 : 0));
+    return [s, addDays(addMonths(s, 1), -1)];
+  }
+  if (route.preset === 'd30') { const e = addDays(today, n * 30); return [addDays(e, -29), e]; }
+  if (route.preset === 'year') { const y = today.getFullYear() + n; return [new Date(y, 0, 1), new Date(y, 11, 31)]; }
+  return [parseYmd(route.from), parseYmd(route.to)];
+}
+function go(route) {
+  const next = hashFor(route);
+  if (location.hash === next) load(); else location.hash = next;
+}
+
+/* ---- 工具列 ---- */
+const presetBox = document.getElementById('presets');
+presetBox.innerHTML = PRESETS.map(([key, label]) =>
+  `<button type="button" data-preset="${key}">${label}</button>`).join('');
+const datesBox = document.getElementById('dates');
+const fromInput = document.getElementById('from');
+const toInput = document.getElementById('to');
+const periodEl = document.getElementById('period');
+const prevButton = document.getElementById('prev');
+const nextButton = document.getElementById('next');
+
+function periodText(route, from, to) {
+  if (route.preset === 'month' || route.preset === 'lastmonth') return `${from.getFullYear()} 年 ${from.getMonth() + 1} 月`;
+  if (route.preset === 'year') return `${from.getFullYear()} 年`;
+  return `${ymd(from)} – ${ymd(to)}`;
+}
+
+function paintToolbar(route) {
+  const [from, to] = rangeFor(route);
+  for (const button of presetBox.querySelectorAll('button')) {
+    const on = button.dataset.preset === route.preset;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  const custom = route.preset === 'custom';
+  datesBox.hidden = !custom;
+  periodEl.hidden = custom;
+  prevButton.hidden = nextButton.hidden = custom;
+  if (custom) { fromInput.value = route.from; toInput.value = route.to; }
+  else periodEl.textContent = periodText(route, from, to);
+}
+
+presetBox.addEventListener('click', event => {
+  const button = event.target.closest('button[data-preset]');
+  if (!button) return;
+  const route = currentRoute();
+  if (button.dataset.preset === 'custom') {
+    const [from, to] = rangeFor(route);   // 從現在看的這段範圍開始改
+    go({ preset: 'custom', from: ymd(from), to: ymd(to) });
+  } else go({ preset: button.dataset.preset, offset: 0 });
+});
+function step(direction) {
+  const route = currentRoute();
+  if (route.preset === 'custom') return;
+  go({ preset: route.preset, offset: (route.offset || 0) + direction });
+}
+prevButton.addEventListener('click', () => step(-1));
+nextButton.addEventListener('click', () => step(1));
+function dateChanged() {
+  if (parseYmd(fromInput.value) && parseYmd(toInput.value)) go({ preset: 'custom', from: fromInput.value, to: toInput.value });
+}
+fromInput.addEventListener('change', dateChanged);
+toInput.addEventListener('change', dateChanged);
+
+/* ---- 資料：側欄取消勾選的專案與「只看可請款」都交給伺服器排除，
+        這樣熱力圖和實際經過時間也是扣掉之後的真數字，不是在瀏覽器裡湊的 ---- */
+let data = null;
+let onlyBillable = false;
+let lastLoad = Date.now();        // 上次開始讀取的時間，給自動更新判斷「太久沒讀」
+let token = 0;                    // 換範圍比抓資料快時，只讓最後一次寫畫面
+const open = new Set();           // 展開的專案（小寫）
+const showAll = new Set();        // 已按「顯示全部」的專案
+let busy = false;                 // 切換可請款的 POST 還沒回來
+
+// 時間統計與工時報表共用的查詢字串：範圍、側欄勾掉的專案、只看可請款。
+function paramsFor(from, to) {
+  let query = `from=${from}&to=${to}`;
+  const hide = AW.hiddenKeys();
+  if (hide.length) query += `&hide=${encodeURIComponent(hide.join('\n'))}`;
+  if (onlyBillable) query += '&only_billable=1';
+  return query;
+}
+const timeUrl = (from, to) => `/time.json?${paramsFor(from, to)}`;
+
+async function fetchJson(url) {
+  const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body && body.error ? body.error : `${response.status} ${response.statusText}`.trim());
+  }
+  return response.json();
+}
+
+async function load() {
+  lastLoad = Date.now();
+  const route = currentRoute();
+  paintToolbar(route);
+  const [from, to] = rangeFor(route);
+  const mine = ++token;
+  try {
+    const next = await fetchJson(timeUrl(ymd(from), ymd(to)));
+    if (mine !== token) return;
+    data = next;
+    render();
+    listProjects(next, ymd(from), ymd(to));
+    refreshExport();
+  } catch (error) {
+    if (mine !== token) return;
+    data = null;
+    view.innerHTML = `<div class="err">讀不到時間統計：${esc(error.message)}<br>` +
+      `<code>aw serve</code> 還在跑嗎？重新整理再試一次。</div>`;
+  }
+  refreshToday();
+}
+
+// 側欄的專案清單要列出這段期間有時間的每個專案，才勾得掉任何一個。伺服器已經把
+// 勾掉的（或非可請款的）專案排除了，所以有篩選時要另外問一次沒篩選的名單，
+// 否則勾掉一個專案、重新整理之後就再也找不到它的勾選框。
+async function listProjects(filtered, from, to) {
+  try {
+    const full = AW.hiddenKeys().length || onlyBillable
+      ? await fetchJson(`/time.json?from=${from}&to=${to}`) : filtered;
+    AW.addProjects(full.projects.map(project => project.name));
+  } catch (error) { /* 側欄少列幾個專案而已 */ }
+}
+
+// 側欄「時間」右邊的「今天 1h 06m」：另外問一次今天的合計，沒有時間就不寫。
+async function refreshToday() {
+  try {
+    const day = ymd(startOfToday());
+    const today = await fetchJson(timeUrl(day, day));
+    AW.setTabNote('time', today.total_seconds > 0 ? `今天 ${fmtDuration(today.total_seconds)}` : '');
+  } catch (error) { /* 少一個數字而已 */ }
+}
+
+/* ---- 畫面 ---- */
+const pctText = (part, whole) => {
+  if (!whole) return '0%';
+  const value = part / whole * 100;
+  if (value > 0 && value < 0.1) return '<0.1%';
+  return `${value.toFixed(value < 1 && value > 0 ? 1 : 0)}%`;
+};
+
+function niceAxis(maxSeconds) {
+  const steps = [0.5, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 24, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400,
+                 500, 600, 800, 1000];
+  const hours = maxSeconds / 3600;
+  const stepHours = steps.find(s => hours / s <= 4) || steps[steps.length - 1];
+  const ticks = Math.max(1, Math.ceil(hours / stepHours - 1e-9));
+  return { stepHours, ticks, topSeconds: ticks * stepHours * 3600 };
+}
+const hoursLabel = value => (value === 0 ? '0' : `${Number.isInteger(value) ? value : value.toFixed(1)}h`);
+
+// 日數太多時改成一週（週一起算）一欄；範圍頭尾不滿一週的就照實寫。
+function columnsFor(days) {
+  if (days.length <= WEEKLY_OVER_DAYS) {
+    return { weekly: false, cols: days.map(d => ({ from: d.date, to: d.date, map: d.projects })) };
+  }
+  const buckets = new Map();
+  for (const day of days) {
+    const key = ymd(mondayOf(parseYmd(day.date)));
+    if (!buckets.has(key)) buckets.set(key, { from: day.date, to: day.date, map: {} });
+    const bucket = buckets.get(key);
+    bucket.to = day.date;
+    for (const [name, seconds] of Object.entries(day.projects)) bucket.map[name] = (bucket.map[name] || 0) + seconds;
+  }
+  return { weekly: true, cols: [...buckets.values()] };
+}
+
+function chartHtml(report) {
+  const { weekly, cols } = columnsFor(report.days);
+  const top = report.projects.slice(0, TOP_PROJECTS).map(p => p.name);
+  adjustHues(top);
+  const hasOther = report.projects.length > top.length;
+  const sums = cols.map(col => Object.values(col.map).reduce((a, b) => a + b, 0));
+  const axis = niceAxis(Math.max(0, ...sums));
+  const today = ymd(startOfToday());
+
+  const legend = top.map(name => `<span class="lg" style="${hueVars(name)}"><i></i>${esc(name)}</span>`).join('') +
+    (hasOther ? '<span class="lg"><i class="other"></i>其他</span>' : '');
+
+  const columns = cols.map((col, i) => {
+    const total = sums[i];
+    const segs = top.filter(name => col.map[name]).map(name =>
+      ({ name, seconds: col.map[name], style: hueVars(name), other: false }));
+    const rest = total - segs.reduce((a, s) => a + s.seconds, 0);
+    if (rest > 0) segs.push({ name: '其他', seconds: rest, style: '', other: true });
+    const label = weekly
+      ? `${col.from.slice(5)} – ${col.to.slice(5)}`
+      : col.from;
+    const lines = Object.entries(col.map).sort((a, b) => b[1] - a[1])
+      .map(([name, seconds]) => `${name}　${dur(seconds)}`);
+    const tip = total ? [`${label}　合計 ${dur(total)}`, ...lines].join('\n') : `${label}　沒有紀錄`;
+    const height = total ? Math.max(2, total / axis.topSeconds * CHART_HEIGHT) : 0;
+    const inner = segs.map(s =>
+      `<span class="${s.other ? 'seg-other' : ''}" style="flex:${s.seconds} 1 0;${s.style}"></span>`).join('');
+    return `<div class="col" title="${esc(tip)}" style="height:${height}px">${inner}</div>`;
+  }).join('');
+
+  // 欄太密就只標幾欄：以標籤寬約 34px 估，量得到寬度才算。
+  const plotWidth = Math.max(240, view.clientWidth - 52);
+  const every = Math.max(1, Math.ceil(34 / (plotWidth / cols.length)));
+  const labels = cols.map((col, i) => {
+    const text = !weekly && cols.length <= 31 ? String(Number(col.from.slice(8))) : `${Number(col.from.slice(5, 7))}/${Number(col.from.slice(8))}`;
+    const now = today >= col.from && today <= col.to;
+    return `<span class="${now ? 'now' : ''}">${i % every === 0 || now && every === 1 ? esc(text) : ''}</span>`;
+  }).join('');
+
+  const ticks = [];
+  for (let i = axis.ticks; i >= 0; i--) ticks.push(`<span>${hoursLabel(i * axis.stepHours)}</span>`);
+  const gap = cols.length > 40 ? 2 : 4;
+  const caption = weekly ? '每週的時間' : '每天的時間';
+  return `<section class="sec" aria-label="${caption}">
+    <div class="lhead"><h2>${caption}</h2>${legend}</div>
+    <div class="chart">
+      <div class="yax">${ticks.join('')}</div>
+      <div>
+        <div class="plot" style="--cols:${cols.length};--cgap:${gap}px"><div class="grid" style="--tile:${100 / axis.ticks}%"></div>${columns}</div>
+        <div class="xax" style="--cols:${cols.length};--cgap:${gap}px">${labels}</div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function summaryHtml(report) {
+  const worked = report.days.filter(day => Object.values(day.projects).some(s => s > 0)).length;
+  const average = worked ? Math.round(report.total_seconds / worked) : 0;
+  const billableCount = report.projects.filter(p => p.billable).length;
+  return `<section class="sum" aria-label="總覽">
+    <div class="stat"><span class="k">任務時間合計</span><span class="big" title="${report.total_seconds} 秒">${dur(report.total_seconds)}</span></div>
+    <div class="stat"><span class="k">可請款</span><span class="mid bill" title="${report.billable_seconds} 秒">${dur(report.billable_seconds)}<span class="sub">${billableCount} 個專案</span></span></div>
+    <div class="stat"><span class="k">有工作的日子平均</span><span class="mid">${dur(average)} / 天</span></div>
+    <div class="stat"><span class="k">實際經過時間</span><span class="mid dim">約 ${dur(report.wall_seconds)}</span></div>
+  </section>`;
+}
+
+function tasksHtml(report, project) {
+  const key = project.name.toLowerCase();
+  const tasks = report.tasks.filter(t => t.project.toLowerCase() === key);
+  const all = showAll.has(key);
+  const shown = all ? tasks : tasks.slice(0, TASKS_SHOWN);
+  const rows = shown.map(t =>
+    `<div class="tk"><span class="id">${esc(t.id)}</span><span class="ti" title="${esc(t.title)}">${esc(t.title)}</span>` +
+    `<span class="tt">${dur(t.seconds)}</span></div>`).join('');
+  let more = '';
+  if (tasks.length > TASKS_SHOWN) {
+    more = all
+      ? `<button type="button" class="btn quiet" data-more="${esc(key)}">收合</button>`
+      : `<button type="button" class="btn quiet" data-more="${esc(key)}">顯示全部 ${tasks.length} 個任務</button>`;
+  }
+  return `<div class="tlist">${rows}${more}</div>`;
+}
+
+function tableHtml(report) {
+  const max = Math.max(1, ...report.projects.map(p => p.seconds));
+  const rows = report.projects.map(p => {
+    const key = p.name.toLowerCase();
+    const isOpen = open.has(key);
+    return `<div class="trow row${isOpen ? ' open' : ''}" role="row" data-key="${esc(key)}" style="${hueVars(p.name)}">
+      <span class="cname" role="cell"><button type="button" class="ex" aria-expanded="${isOpen}"><span class="dot"></span><span class="nm">${p.name.split(' ').map(word => `<span class="w">${esc(word)}</span>`).join(' ')}</span></button>${p.billable ? '<span class="btag">可請款</span>' : ''}</span>
+      <span class="c-bar" role="cell"><span class="bar"><i style="width:${Math.max(1, p.seconds / max * 100)}%"></i></span></span>
+      <span class="r" role="cell">${dur(p.seconds)}</span>
+      <span class="r cn" role="cell">${pctText(p.seconds, report.total_seconds)}</span>
+      <span class="r cn c-n" role="cell">${p.tasks} 個</span>
+      <span role="cell" style="justify-self:end"><button type="button" class="tg" data-project="${esc(p.name)}" aria-pressed="${p.billable}" title="${p.billable ? '取消可請款' : '標成可請款'}">可請款</button></span>
+    </div>${isOpen ? tasksHtml(report, p) : ''}`;
+  }).join('');
+  const billableProjects = report.projects.filter(p => p.billable);
+  const billableTasks = billableProjects.reduce((a, p) => a + p.tasks, 0);
+  const totalTasks = report.projects.reduce((a, p) => a + p.tasks, 0);
+  return `<section class="tbl" aria-label="專案">
+    <div class="tbar"><h2>專案</h2>
+      <label class="check"><input type="checkbox" id="onlyBillable"${onlyBillable ? ' checked' : ''}>只看可請款專案</label></div>
+    <div class="box" role="table">
+      <div class="trow hd" role="row"><span role="columnheader">專案</span><span class="c-bar" role="columnheader">佔比</span><span class="r" role="columnheader">時間</span><span class="r" role="columnheader">%</span><span class="r c-n" role="columnheader">任務數</span><span class="r" role="columnheader">可請款</span></div>
+      ${rows}
+      <div class="trow ft" role="row"><span>合計</span><span class="c-bar"></span><span class="r">${dur(report.total_seconds)}</span><span class="r">100%</span><span class="r c-n">${totalTasks} 個</span><span></span></div>
+      <div class="trow ft" role="row"><span>可請款合計 <span class="sub">${billableProjects.length} 個專案</span></span><span class="c-bar"></span><span class="r">${dur(report.billable_seconds)}</span><span class="r">${pctText(report.billable_seconds, report.total_seconds)}</span><span class="r c-n">${billableTasks} 個</span><span></span></div>
+    </div>
+  </section>`;
+}
+
+const HEAT_COLORS = ['#F4F4F2', '#CFE7E5', '#8CC7C3', '#3D9C98', '#0E7C7B'];
+function heatHtml(report) {
+  const cells = new Map(report.heat.map(([w, h, s]) => [`${w}-${h}`, s]));
+  const peak = Math.max(1, ...report.heat.map(c => c[2]));
+  const level = seconds => (!seconds ? 0 : Math.min(4, 1 + Math.floor(seconds / peak * 4 - 1e-9)));
+  let grid = '<span></span>';
+  for (let h = 0; h < 24; h++) grid += `<span class="h">${h % 6 === 0 ? h : ''}</span>`;
+  for (let w = 0; w < 7; w++) {
+    grid += `<span class="w">${WEEKDAYS[w]}</span>`;
+    for (let h = 0; h < 24; h++) {
+      const seconds = cells.get(`${w}-${h}`) || 0;
+      grid += `<span class="c" title="星期${WEEKDAYS[w]} ${h}:00–${h + 1}:00　${Math.round(seconds / 60)} 分鐘" style="background:${HEAT_COLORS[level(seconds)]}"></span>`;
+    }
+  }
+  return `<section class="heatc" aria-label="什麼時候在工作">
+    <h2>什麼時候在工作</h2>
+    <div class="heat">${grid}</div>
+    <div class="hleg"><span>少</span>${HEAT_COLORS.map(c => `<i style="background:${c}"></i>`).join('')}<span>多</span><span>所選期間每個時段累計的任務分鐘</span></div>
+  </section>`;
+}
+
+function render() {
+  if (AW.allHidden()) { view.innerHTML = `<p class="note">${AW.ALL_HIDDEN_TEXT}</p>`; return; }
+  if (!data) return;
+  if (!data.total_seconds && !onlyBillable) {
+    view.innerHTML = '<p class="note">這段期間沒有任何計時紀錄。</p>';
+    return;
+  }
+  const body = data.total_seconds
+    ? `${chartHtml(data)}<div class="lay">${tableHtml(data)}${heatHtml(data)}</div>`
+    : `<div class="lay">${tableHtml(data)}</div><p class="note">這段期間沒有任何可請款的計時紀錄。</p>`;
+  view.innerHTML = summaryHtml(data) + body;
+}
+
+/* ---- 匯出工時報表 ---- */
+const exportBtn = document.getElementById('exportBtn');
+const exportPanel = document.getElementById('export');
+let exportToken = 0;
+// 工時報表永遠只含可請款專案（伺服器端決定），所以不帶「只看可請款」；
+// 側欄勾掉的專案照樣排除。
+function reportUrl(kind) {
+  const [from, to] = rangeFor(currentRoute());
+  let query = `from=${ymd(from)}&to=${ymd(to)}`;
+  const hide = AW.hiddenKeys();
+  if (hide.length) query += `&hide=${encodeURIComponent(hide.join('\n'))}`;
+  return `/report.${kind}?${query}`;
+}
+
+async function refreshExport() {
+  if (exportPanel.hidden) return;
+  const mine = ++exportToken;
+  try {
+    const report = await fetchJson(reportUrl('json'));
+    if (mine !== exportToken) return;
+    const prefixed = report.projects.length > 1;
+    const rows = report.rows.map(row =>
+      `<tr><td class="d">${esc(row.date)}</td><td>${esc(prefixed ? `[${row.project}] ${row.title}` : row.title)}</td>` +
+      `<td class="h">${row.hours.toFixed(1)}</td><td class="e"></td><td class="e"></td><td class="n"><div title="${esc(row.notes)}">${esc(row.notes)}</div></td></tr>`).join('');
+    const scope = `${report.from} – ${report.to}・可請款：${report.projects.join('、') || '（無）'}`;
+    const has = report.rows.length > 0;
+    const empty = report.billable_empty
+      ? '還沒有可請款專案，請在下方專案表按「可請款」標記。'
+      : report.omitted.length ? '這段期間沒有可匯出的工時（可請款專案各自不足 0.5 小時）。'
+      : '這段期間沒有可請款專案的計時紀錄。';
+    exportPanel.innerHTML =
+      `<div class="xline">共 ${report.rows.length} 列，總時數 ${report.target_hours.toFixed(1)} 小時（實際 ${dur(report.wall_seconds)}）</div>` +
+      (report.omitted.length
+        ? `<div class="xomit">${report.omitted.map(o => {
+            // 跟專案表同一個寫法（dur），同一段時間在兩邊看起來一樣。
+            return `未列入報表（不足 0.5 小時）：${esc(o.project)} ${esc(o.title)}（${dur(o.seconds)}）`;
+          }).join('<br>')}</div>` : '') +
+      `<div class="xscope">${esc(scope)}</div>` +
+      (has
+        ? `<div class="xbox"><table class="xtbl"><colgroup><col class="cd"><col><col class="ch"><col class="ce"><col class="ce"><col class="cn"></colgroup><thead><tr><th>完成日期</th><th>工作內容</th><th>時數</th><th>系統</th><th>狀態</th><th>備註</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<p class="note">${empty}</p>`) +
+      `<div class="xact">` +
+      (has ? `<a class="btn primary" id="xdl" href="${esc(reportUrl('tsv'))}">下載 TSV</a>`
+           : '<span class="btn primary" id="xdl" aria-disabled="true" style="opacity:.5;cursor:default">下載 TSV</span>') +
+      `<button type="button" class="btn" id="xcopy"${has ? '' : ' disabled'}>複製到剪貼簿</button>` +
+      `<button type="button" class="btn" id="xclose">關閉</button><span class="xmsg" id="xmsg" role="status"></span></div>`;
+  } catch (error) {
+    if (mine !== exportToken) return;
+    exportPanel.innerHTML = `<div class="err">讀不到工時報表：${esc(error.message)}</div>` +
+      '<div class="xact"><button type="button" class="btn" id="xclose">關閉</button></div>';
+  }
+}
+
+function setExport(open) {
+  exportPanel.hidden = !open;
+  exportBtn.setAttribute('aria-expanded', String(open));
+  if (open) { exportPanel.innerHTML = '<p class="note">載入中…</p>'; refreshExport(); }
+}
+exportBtn.addEventListener('click', () => setExport(exportPanel.hidden));
+
+function showXmsg(text, bad) {
+  const box = document.getElementById('xmsg');
+  if (!box) return;
+  box.textContent = text;
+  box.classList.toggle('bad', Boolean(bad));
+}
+async function copyReport() {
+  try {
+    const response = await fetch(reportUrl('tsv'), { cache: 'no-store' });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
+    const text = await response.text();
+    const count = text.split('\n').filter(Boolean).length;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      // 沒有剪貼簿權限（非 https、被擋）就退回隱藏的 textarea 加 execCommand。
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      if (!ok) throw error;
+    }
+    showXmsg(`已複製 ${count} 列，可直接貼到試算表`);
+  } catch (error) {
+    showXmsg(`複製失敗：${error.message}`, true);
+  }
+}
+exportPanel.addEventListener('click', event => {
+  if (event.target.closest('#xclose')) setExport(false);
+  else if (event.target.closest('#xcopy')) copyReport();
+});
+
+/* ---- 互動 ---- */
+async function setBillable(project, on) {
+  if (busy) return;
+  busy = true;
+  try {
+    const response = await fetch(`/billable?project=${encodeURIComponent(project)}&on=${on ? 1 : 0}`,
+      { method: 'POST', headers: { 'X-AW': '1' } });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
+  } catch (error) {
+    view.insertAdjacentHTML('afterbegin', `<div class="err">沒辦法更新可請款設定：${esc(error.message)}</div>`);
+  }
+  busy = false;
+  load();
+}
+
+view.addEventListener('click', event => {
+  const toggle = event.target.closest('.tg');
+  if (toggle) { setBillable(toggle.dataset.project, toggle.getAttribute('aria-pressed') !== 'true'); return; }
+  const more = event.target.closest('[data-more]');
+  if (more) {
+    const key = more.dataset.more;
+    if (showAll.has(key)) showAll.delete(key); else showAll.add(key);
+    render();
+    return;
+  }
+  const row = event.target.closest('.trow.row');
+  if (row) {
+    const key = row.dataset.key;
+    if (open.has(key)) open.delete(key); else open.add(key);
+    render();
+    const again = view.querySelector(`.trow.row[data-key="${CSS.escape(key)}"] .ex`);
+    if (again) again.focus({ preventScroll: true });
+  }
+});
+view.addEventListener('change', event => {
+  if (event.target.id !== 'onlyBillable') return;
+  onlyBillable = event.target.checked;
+  load();
+});
+
+window.addEventListener('hashchange', load);
+
+/* ---- 自動更新：每 5 分鐘重讀一次目前的畫面，不是輪詢 ----
+   分頁在背景、或匯出面板開著（正在看預覽）時跳過；回到前景時，如果上次讀取已經超過 5 分鐘就補讀一次。 */
+const REFRESH_MS = 300000;
+setInterval(() => {
+  if (document.hidden || !exportPanel.hidden) return;
+  load();
+}, REFRESH_MS);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && Date.now() - lastLoad > REFRESH_MS) load();
+});
+AW.onFilter(load);   // 側欄勾選專案後，整頁數字用新的篩選重算
+let resizeTimer = 0;
+window.addEventListener('resize', () => {   // 欄寬變了，X 軸標籤要重新挑
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (data) render(); }, 150);
+});
+load();
+</script>
+</body>
+</html>

@@ -1,16 +1,19 @@
 ---
 name: aw
 description: >
-  Interact with the `aw` (Active Work) CLI — the user's local cue board that
-  answers "what am I working on, where is each task, what's the next action".
+  Interact with the `aw` (Active Work) CLI — the user's local cue board and
+  milestone global view that answers "what am I working on, where is each task,
+  what's the next action, and how far along is each milestone".
   Use this skill whenever the user asks what they are working on (我在做什麼 /
-  現在有哪些工作 / active work / 手上的任務), wants to start tracking a piece of
-  work (開始做 X 幫我記錄 / start tracking / aw start), wants to update progress
-  or state (更新進度 / 記錄一下 / 卡住了等回覆 / 進 review), or finishes a task
-  (做完了 / mark done). Also use it proactively: when starting substantial work
-  in a project, register the task with `aw start`; before ending a meaningful
-  work turn, refresh the cue with `aw update`. NOT for billed hours, timesheets,
-  or session time reports — that is kilok / time-tracker, not aw.
+  現在有哪些工作 / active work / 手上的任務 / 里程碑進度), wants to start
+  tracking a piece of work (開始做 X 幫我記錄 / start tracking / aw start),
+  wants to update progress or state (更新進度 / 記錄一下 / 卡住了等回覆 / 進 review),
+  finishes a task (做完了 / mark done), or plans and tracks a multi-session
+  initiative with `aw milestone`. Also use it proactively: when starting
+  substantial work in a project, register the task with `aw start`; before
+  ending a meaningful work turn, refresh the cue with `aw update`. NOT for
+  billed hours, timesheets, or session time reports — that is kilok /
+  time-tracker, not aw.
 ---
 
 # aw — Active Work cue board
@@ -98,6 +101,53 @@ review), `done`. Change state only when the task actually changes state —
 routine progress is just `--summary`/`--next`. Backlog items are hidden from
 `aw`, `aw watch`, and `aw current`.
 
+## Milestones / Global View (`aw milestone`)
+
+Milestones add a lightweight global view (`/milestones` in `aw serve`) on top of
+regular tasks. **Only use milestones for multi-session / multi-PR initiatives**
+— never for one-off bug fixes or single-turn tasks.
+
+### Workflow
+
+- **Plan → Map**: After finishing an architecture or planning discussion for a
+  multi-session initiative, offer to (or run) `aw milestone sync <file-or-dash>`
+  to write the milestone (`endgame`, `items[]`, `depends_on[]`, initial
+  `checks[]`).
+- **Spec → DoD**: Queued items do not need full exit criteria up front. When
+  finishing the `spec` stage on an item, populate 2–4 concrete, outcome-based
+  `checks` via `aw milestone checks <mid> <iid> --set ...`. Write **outcomes
+  only** (observable completion states), never implementation steps like "edit
+  controller" or "run lint".
+- **Execution → Auto-progress**: When running `aw update` (or `aw done`) on a
+  task linked to a milestone item, also check off completed exit criteria
+  (`aw milestone check <mid> <iid> <1-based-index>`) and advance stage
+  (`aw milestone stage <mid> <iid> <stage>`) when moving phases.
+
+```bash
+# Inspect milestones
+aw milestone list [--project <p>] [--json]
+aw milestone show <mid> [--json]
+
+# Create or upsert a milestone (validates DAG)
+aw milestone init --id <mid> --project <p> --title "<t>" --endgame "<e>" [--due YYYY-MM-DD]
+aw milestone sync <file-or-dash>   # JSON file path or `-` for stdin
+
+# Manage items, exit criteria, stage, blockers, and agent kick-off
+aw milestone item add <mid> --id <iid> --title "<t>" \
+  [--stage queued|spec|build|verify|deploy|done] \
+  [--depends-on <dep-id>...] [--check "<outcome>"...]
+aw milestone checks <mid> <iid> --set "<outcome 1>" "<outcome 2>" ...
+aw milestone check <mid> <iid> <1-based-index> [--undo]
+aw milestone stage <mid> <iid> <stage>
+aw milestone link <mid> <iid> <aw-id> [--unlink]
+aw milestone wait <mid> <iid> --reason "<who / what>"
+aw milestone wait <mid> <iid> --clear
+aw milestone kick <mid> <iid> [--agent claude|codex] [--worktree] [--print] [-- <extra>...]
+aw milestone delete <mid>
+```
+
+Stages: `queued`, `spec`, `build`, `verify`, `deploy`, `done`.
+
 ## Writing good cues
 
 - `--summary`: what is true NOW ("Found the rounding point in
@@ -175,5 +225,7 @@ work-log bullets for time reports), updated_at (UTC ISO-8601),
 directory, branch, dirty, agent + session_id (most recent writer),
 sessions (every conversation that wrote the task: agent, session_id,
 last_seen), and kickoff (present once `aw kick` launched an agent: agent, at,
-handle, log). Read them with `jq` when a script needs structured data; use the
-CLI for everything else.
+handle, log). Milestone files live at `$AW_HOME/milestones/<id>.json` with
+fields: id, project, title, endgame, due_date, updated_at, and items[] (id,
+title, stage, checks[], depends_on[], aw_ids[], external_wait). Read them with
+`jq` when a script needs structured data; use the CLI for everything else.

@@ -1,0 +1,1674 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>全局觀 — aw</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%230E7C7B%22/><text x=%2250%22 y=%2268%22 font-size=%2252%22 font-weight=%22700%22 font-family=%22sans-serif%22 text-anchor=%22middle%22 fill=%22white%22>aw</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/aw.css">
+<style>
+  /* 共用的 token、側欄與元件在 /aw.css；這裡只放全局觀頁面自己的版面與元件。 */
+  :root {
+    --ask-line:#F1D69A;
+  }
+
+  .ptool { background:var(--bg); position:sticky; top:0; z-index:20; }
+  .content { display:flex; flex-direction:column; gap:22px; max-width:1480px; }
+
+  .btn { display:inline-flex; align-items:center; gap:6px; transition:border-color .15s, color .15s, background .15s; }
+  .btn.kick-btn {
+    background:var(--accent-soft); border-color:color-mix(in srgb, var(--accent) 42%, var(--line));
+    color:var(--accent); font-weight:500;
+  }
+  .btn.kick-btn:hover:not([disabled]) { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+  .btn.sm { padding:3px 9px; font-size:12.5px; }
+
+  .chip-ask { border:1px solid var(--ask-line); cursor:pointer; }
+  .chip-ask:hover { filter:brightness(.97); }
+
+  .proj-pill {
+    display:inline-flex; align-items:center; gap:6px;
+    font-size:12px; font-weight:600; color:var(--ink);
+    background:var(--ptint); border-radius:4px; padding:2px 7px; white-space:nowrap;
+  }
+  .proj-pill::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--phue); flex:none; }
+
+  /* ---- 1. 跨專案戰役總覽條 ---- */
+  .switcher-section { display:flex; flex-direction:column; gap:10px; }
+  .section-bar {
+    display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px;
+    font-size:12.5px; color:var(--muted);
+  }
+  .section-bar h2 { font-size:13px; font-weight:600; color:var(--soft); letter-spacing:.03em; }
+  .seg-legend { margin-left:auto; display:flex; align-items:center; flex-wrap:wrap; gap:12px; font-size:12px; }
+  .seg-legend span { display:inline-flex; align-items:center; gap:5px; }
+  .seg-legend i { display:inline-block; width:9px; height:9px; border-radius:2px; }
+
+  .ms-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; }
+  .ms-card {
+    text-align:left; font:inherit; color:inherit;
+    background:var(--bg); border:1px solid var(--line); border-radius:10px;
+    padding:14px 16px; cursor:pointer;
+    display:flex; flex-direction:column; gap:9px;
+    transition:border-color .15s, box-shadow .15s, background .15s;
+  }
+  .ms-card:hover { border-color:color-mix(in srgb, var(--accent) 50%, var(--line)); }
+  .ms-card.active {
+    border-color:var(--accent);
+    background:linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 55%, var(--bg)) 0%, var(--bg) 52%);
+    box-shadow:0 0 0 1px var(--accent);
+  }
+  .ms-top { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .ms-due {
+    margin-left:auto; font-size:12px; color:var(--muted); white-space:nowrap;
+    padding:1px 7px; border-radius:999px; background:var(--side);
+  }
+  .ms-due.urgent { background:var(--ask-bg); color:var(--ask-ink); font-weight:600; }
+  .ms-title { font-size:15px; font-weight:700; line-height:1.4; color:var(--ink); }
+  .ms-stats {
+    display:flex; align-items:baseline; gap:10px; flex-wrap:wrap;
+    font-size:12.5px; color:var(--muted);
+  }
+  .ms-ratio { font-weight:700; color:var(--ink); font-size:14px; }
+  .ms-ask-badge {
+    margin-left:auto; font-size:11.5px; font-weight:600;
+    color:var(--ask-ink); background:var(--ask-bg);
+    border-radius:999px; padding:1px 7px;
+  }
+
+  .seg-bar {
+    display:flex; width:100%; height:7px; border-radius:999px;
+    overflow:hidden; background:var(--line); gap:1.5px;
+  }
+  .seg-bar .sb-done { background:var(--accent); }
+  .seg-bar .sb-late { background:var(--review); }
+  .seg-bar .sb-mid { background:var(--working); }
+  .seg-bar .sb-queued { background:var(--line); }
+
+  .ms-endgame {
+    font-size:12.5px; line-height:1.55; color:var(--muted);
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+  }
+
+  /* ---- 2. 當前戰役北極星條 ---- */
+  .endgame-banner {
+    background:var(--lane); border:1px solid var(--line); border-left:3px solid var(--accent);
+    border-radius:8px; padding:14px 18px;
+    display:flex; flex-wrap:wrap; align-items:flex-start; gap:12px 24px;
+  }
+  .endgame-main { flex:1 1 480px; min-width:0; display:flex; flex-direction:column; gap:4px; }
+  .endgame-eyebrow {
+    display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+    font-size:12px; font-weight:600; color:var(--accent);
+  }
+  .endgame-title { font-size:17px; font-weight:700; color:var(--ink); line-height:1.4; }
+  .endgame-text { font-size:13.5px; color:var(--soft); line-height:1.6; max-width:74ch; }
+  .endgame-kpis { display:flex; align-items:center; gap:16px; flex-wrap:wrap; padding-top:2px; }
+  .kpi { display:flex; flex-direction:column; gap:1px; min-width:68px; }
+  .kpi .kv { font-size:18px; font-weight:700; line-height:1.25; color:var(--ink); }
+  .kpi .kl { font-size:11.5px; color:var(--muted); }
+  .kpi.warn .kv { color:var(--waiting); }
+
+  /* ---- 3. View 1：闖關跑道＋缺口清單 ---- */
+  .view-block { display:flex; flex-direction:column; gap:14px; }
+  .view-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px 14px; }
+  .view-toolbar h3 { font-size:15px; font-weight:700; color:var(--ink); }
+  .filter-pills { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+  .fpill {
+    font:400 12.5px/1.4 var(--text); color:var(--muted); background:var(--bg);
+    border:1px solid var(--line); border-radius:999px; padding:4px 11px; cursor:pointer;
+    display:inline-flex; align-items:center; gap:5px;
+    transition:border-color .15s, background .15s, color .15s;
+  }
+  .fpill:hover { border-color:var(--soft); color:var(--ink); }
+  .fpill.on { background:var(--ink); border-color:var(--ink); color:#FFFFFF; font-weight:500; }
+  .fpill .fc { font-size:11.5px; opacity:.75; }
+  .fpill.warn-pill:not(.on) { border-color:var(--ask-line); background:var(--ask-bg); color:var(--ask-ink); }
+
+  .done-strip { border:1px solid var(--line); border-radius:8px; background:var(--lane); overflow:hidden; }
+  .done-toggle {
+    width:100%; text-align:left; font:inherit; color:var(--soft);
+    background:none; border:none; padding:10px 16px; cursor:pointer;
+    display:flex; align-items:center; gap:10px; font-size:13.5px; font-weight:500;
+  }
+  .done-toggle:hover { background:color-mix(in srgb, var(--ink) 3%, transparent); }
+  .done-toggle .chk-ok {
+    width:18px; height:18px; border-radius:50%; background:var(--accent); color:#fff;
+    font-size:11px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; flex:none;
+  }
+  .done-toggle .chev { margin-left:auto; font-size:12px; color:var(--muted); transition:transform .15s; }
+  .done-strip.open .done-toggle .chev { transform:rotate(180deg); }
+  .done-list { border-top:1px solid var(--line); background:var(--bg); display:flex; flex-direction:column; }
+  .done-row {
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+    padding:9px 16px; border-bottom:1px solid var(--line); cursor:pointer;
+    font-size:13.5px; color:var(--muted);
+  }
+  .done-row:last-child { border-bottom:none; }
+  .done-row:hover { background:var(--lane); color:var(--ink); }
+  .done-row .dr-title { color:var(--soft); font-weight:500; }
+  .done-row .dr-right { margin-left:auto; display:flex; align-items:center; gap:8px; }
+
+  .d-list { display:flex; flex-direction:column; gap:12px; }
+  .d-card {
+    background:var(--bg); border:1px solid var(--line); border-radius:10px;
+    padding:16px 20px; display:grid;
+    grid-template-columns:minmax(0, 1.35fr) minmax(290px, 1fr);
+    gap:16px 26px; align-items:start;
+    transition:border-color .15s, box-shadow .15s;
+  }
+  .d-card:hover { border-color:color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  .d-card.selected { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .d-card.is-queued { background:color-mix(in srgb, var(--lane) 65%, var(--bg)); border-style:dashed; border-color:var(--dash); }
+  .d-card.needs-me { border-left:3px solid var(--waiting); }
+  .d-card.is-working { border-left:3px solid var(--working); }
+  .d-card.is-review:not(.needs-me) { border-left:3px solid var(--review); }
+
+  .d-left { display:flex; flex-direction:column; gap:11px; min-width:0; }
+  .d-head { display:flex; align-items:flex-start; gap:10px; flex-wrap:wrap; }
+  .d-title-btn {
+    background:none; border:none; padding:0; font:inherit; text-align:left; cursor:pointer;
+    font-size:15.5px; font-weight:600; line-height:1.45; color:var(--ink);
+  }
+  .d-title-btn:hover { color:var(--accent); text-decoration:underline; text-underline-offset:3px; }
+  .d-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; }
+
+  .aw-badge {
+    display:inline-flex; align-items:center; gap:5px;
+    font:500 11.5px/1.4 var(--code); color:var(--soft);
+    background:var(--side); border:1px solid var(--line); border-radius:5px;
+    padding:2px 7px; cursor:pointer; text-decoration:none;
+  }
+  .aw-badge:hover { border-color:var(--accent); color:var(--accent); }
+  .aw-badge .dot { width:6px; height:6px; border-radius:50%; background:var(--muted); }
+  .aw-badge.working .dot { background:var(--working); }
+  .aw-badge.waiting .dot { background:var(--waiting); }
+  .aw-badge.review .dot { background:var(--review); }
+  .aw-badge.done .dot { background:var(--done); }
+
+  .cue-pill {
+    display:inline-flex; align-items:center; gap:5px;
+    font-size:12px; font-weight:500; border-radius:999px; padding:2px 9px; white-space:nowrap;
+  }
+  .cue-pill.working { background:color-mix(in srgb, var(--working) 12%, var(--bg)); color:var(--working); }
+  .cue-pill.waiting { background:var(--ask-bg); color:var(--ask-ink); border:1px solid var(--ask-line); }
+  .cue-pill.review { background:color-mix(in srgb, var(--review) 11%, var(--bg)); color:var(--review); }
+  .cue-pill.external { background:var(--side); color:var(--soft); border:1px solid var(--line); }
+  .cue-pill.queued { background:var(--side); color:var(--muted); }
+  .cue-pill.ready { background:var(--accent-soft); color:var(--accent); }
+
+  .live-pulse {
+    display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--working);
+    animation:pulse 2s ease-out infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--working) 55%, transparent); }
+    70% { box-shadow:0 0 0 6px transparent; }
+    100% { box-shadow:0 0 0 0 transparent; }
+  }
+
+  .inline-ask {
+    background:var(--ask-bg); color:var(--ask-ink); border:1px solid var(--ask-line);
+    border-radius:6px; padding:7px 11px; font-size:13px; line-height:1.55;
+    display:flex; gap:8px; align-items:flex-start;
+  }
+  .inline-ask strong { font-weight:600; white-space:nowrap; }
+  .inline-ext {
+    background:var(--lane); color:var(--soft); border:1px solid var(--line);
+    border-radius:6px; padding:6px 10px; font-size:12.5px; line-height:1.5;
+    display:flex; gap:7px; align-items:flex-start;
+  }
+
+  /* 4-Stage Subway Track */
+  .subway { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); align-items:start; position:relative; padding-top:4px; }
+  .sw-step {
+    position:relative; display:flex; flex-direction:column; align-items:center; gap:5px;
+    background:none; border:none; padding:2px 4px; cursor:pointer; font:inherit;
+  }
+  .sw-step::before, .sw-step::after { content:""; position:absolute; top:12px; height:2px; background:var(--line); z-index:0; }
+  .sw-step::before { left:0; right:50%; }
+  .sw-step::after { left:50%; right:0; }
+  .sw-step:first-child::before { display:none; }
+  .sw-step:last-child::after { display:none; }
+  .sw-step.passed::before, .sw-step.passed::after, .sw-step.current::before { background:var(--accent); }
+
+  .sw-dot {
+    position:relative; z-index:1; width:20px; height:20px; border-radius:50%;
+    background:var(--bg); border:2px solid var(--dash);
+    display:flex; align-items:center; justify-content:center;
+    font-size:10.5px; font-weight:700; color:transparent;
+    transition:transform .12s, border-color .15s, background .15s;
+  }
+  .sw-step:hover .sw-dot { transform:scale(1.12); border-color:var(--accent); }
+  .sw-step.passed .sw-dot { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .sw-step.current .sw-dot {
+    background:var(--bg); border-color:var(--accent); border-width:2.5px;
+    box-shadow:0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .sw-step.current .sw-dot::after { content:""; width:7px; height:7px; border-radius:50%; background:var(--accent); }
+  .sw-step.current.cue-waiting .sw-dot {
+    border-color:var(--waiting);
+    box-shadow:0 0 0 4px color-mix(in srgb, var(--waiting) 18%, transparent);
+  }
+  .sw-step.current.cue-waiting .sw-dot::after { background:var(--waiting); }
+  .sw-step.current.cue-review .sw-dot {
+    border-color:var(--review);
+    box-shadow:0 0 0 4px color-mix(in srgb, var(--review) 16%, transparent);
+  }
+  .sw-step.current.cue-review .sw-dot::after { background:var(--review); }
+  .sw-step.current.cue-working .sw-dot {
+    border-color:var(--working);
+    box-shadow:0 0 0 4px color-mix(in srgb, var(--working) 18%, transparent);
+  }
+  .sw-step.current.cue-working .sw-dot::after { background:var(--working); }
+
+  .sw-label { font-size:11.5px; color:var(--muted); white-space:nowrap; }
+  .sw-step.current .sw-label { color:var(--ink); font-weight:600; }
+  .sw-step.passed .sw-label { color:var(--soft); }
+
+  .d-foot { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; padding-top:2px; font-size:12px; color:var(--muted); }
+  .dep-pill {
+    display:inline-flex; align-items:center; gap:4px;
+    font-size:11.5px; padding:2px 8px; border-radius:999px;
+    border:1px solid var(--line); background:var(--bg); color:var(--soft);
+    cursor:pointer; max-width:240px;
+  }
+  .dep-pill span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dep-pill:hover { border-color:var(--accent); color:var(--accent); }
+  .dep-pill.met { color:var(--muted); background:var(--lane); }
+  .dep-pill.unmet { border-color:var(--ask-line); background:var(--ask-bg); color:var(--ask-ink); }
+  .d-foot-actions { margin-left:auto; display:flex; align-items:center; gap:8px; }
+
+  .d-right {
+    border-left:1px solid var(--line); padding-left:20px;
+    display:flex; flex-direction:column; gap:8px; min-width:0;
+  }
+  .gaps-head {
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+    font-size:12px; color:var(--muted); font-weight:600;
+  }
+  .gaps-count {
+    font:500 11.5px/1.3 var(--code); padding:1px 7px; border-radius:999px;
+    background:var(--side); color:var(--soft);
+  }
+  .gaps-count.all-done { background:var(--accent-soft); color:var(--accent); }
+
+  .check-list { list-style:none; padding:0; display:flex; flex-direction:column; gap:6px; }
+  .check-item label {
+    display:flex; align-items:flex-start; gap:8px; cursor:pointer;
+    font-size:13px; line-height:1.5; color:var(--ink);
+  }
+  .check-item input[type="checkbox"] {
+    accent-color:var(--accent); margin-top:3.5px; width:14px; height:14px; flex:none; cursor:pointer;
+  }
+  .check-item.is-done label { color:var(--muted); text-decoration:line-through; text-decoration-color:var(--dash); }
+  .gaps-empty { font-size:12.5px; color:var(--muted); line-height:1.55; }
+
+  /* ---- 4. View 2：前後依賴推進樹 (DAG) ---- */
+  .dag-shell {
+    border:1px solid var(--line); border-radius:10px; background:var(--lane);
+    overflow:hidden; display:flex; flex-direction:column;
+  }
+  .dag-bar {
+    display:flex; align-items:center; flex-wrap:wrap; gap:10px 18px;
+    padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--line);
+    font-size:12.5px; color:var(--muted);
+  }
+  .dag-legend { display:flex; align-items:center; flex-wrap:wrap; gap:14px; }
+  .dag-legend span { display:inline-flex; align-items:center; gap:6px; }
+  .dl-sw { width:10px; height:10px; border-radius:3px; display:inline-block; }
+  .dl-sw.done { background:var(--side); border:1px solid var(--done); }
+  .dl-sw.front { background:var(--bg); border:2px solid var(--accent); }
+  .dl-sw.queued { background:var(--lane); border:1px dashed var(--dash); }
+  .dl-sw.end { background:var(--accent); }
+
+  .dag-focus-bar { margin-left:auto; font-size:12.5px; color:var(--soft); display:flex; align-items:center; gap:8px; }
+  .dag-focus-bar strong { color:var(--ink); }
+
+  .dag-viewport {
+    overflow-x:auto; overflow-y:visible; padding:24px 24px 28px;
+    background:radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--line) 85%, transparent) 1px, transparent 0);
+    background-size:20px 20px;
+  }
+  .dag-canvas { position:relative; display:inline-flex; align-items:stretch; gap:64px; min-width:100%; padding:4px 0; }
+  .dag-edges { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible; z-index:0; }
+  .dag-edge { fill:none; stroke:var(--dash); stroke-width:1.75; transition:stroke .16s, opacity .16s, stroke-width .16s; }
+  .dag-edge.edge-done { stroke:color-mix(in srgb, var(--accent) 42%, var(--line)); }
+  .dag-edge.dim { opacity:.14; }
+  .dag-edge.hi-up { stroke:var(--accent); stroke-width:2.5; opacity:1; }
+  .dag-edge.hi-down { stroke:var(--waiting); stroke-width:2.6; opacity:1; stroke-dasharray:6 3; }
+
+  .dag-col { position:relative; z-index:1; display:flex; flex-direction:column; justify-content:center; gap:16px; width:228px; flex:none; }
+  .dag-col-hd { font-size:11px; font-weight:600; color:var(--muted); letter-spacing:.05em; text-align:center; margin-bottom:-4px; }
+  .dag-node {
+    background:var(--bg); border:1px solid var(--line); border-radius:9px;
+    padding:11px 13px; cursor:pointer; text-align:left; font:inherit; color:inherit;
+    display:flex; flex-direction:column; gap:6px;
+    box-shadow:0 1px 2px rgba(31,35,40,.04);
+    transition:opacity .16s, border-color .16s, box-shadow .16s, transform .12s;
+  }
+  .dag-node:hover { transform:translateY(-1px); border-color:var(--accent); }
+  .dag-node.st-done { background:color-mix(in srgb, var(--side) 75%, var(--bg)); border-color:var(--line); opacity:.72; }
+  .dag-node.st-frontier {
+    border-width:1.5px; border-color:var(--accent);
+    box-shadow:0 3px 12px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .dag-node.st-frontier.cue-waiting { border-color:var(--waiting); box-shadow:0 3px 12px color-mix(in srgb, var(--waiting) 15%, transparent); }
+  .dag-node.st-frontier.cue-review { border-color:var(--review); box-shadow:0 3px 12px color-mix(in srgb, var(--review) 14%, transparent); }
+  .dag-node.st-frontier.cue-working { border-color:var(--working); box-shadow:0 3px 12px color-mix(in srgb, var(--working) 14%, transparent); }
+  .dag-node.st-queued { background:var(--lane); border-style:dashed; border-color:var(--dash); }
+  .dag-node.st-endgame { background:linear-gradient(180deg, var(--accent-soft) 0%, var(--bg) 100%); border:2px solid var(--accent); cursor:default; }
+  .dag-node.st-endgame:hover { transform:none; }
+
+  .dag-node.dim { opacity:.22; }
+  .dag-node.hi-self { opacity:1 !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 26%, transparent); }
+  .dag-node.hi-up { opacity:1 !important; border-color:var(--accent); }
+  .dag-node.hi-down { opacity:1 !important; border-color:var(--waiting); }
+
+  .dn-top { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:11.5px; }
+  .dn-stage { font-weight:600; color:var(--soft); }
+  .dag-node.st-done .dn-stage { color:var(--accent); }
+  .dag-node.st-queued .dn-stage { color:var(--muted); }
+  .dn-title { font-size:13.5px; font-weight:600; line-height:1.4; color:var(--ink); }
+  .dn-dots { display:flex; align-items:center; gap:4px; margin-top:2px; }
+  .dn-dots i { flex:1; height:3.5px; border-radius:999px; background:var(--line); }
+  .dn-dots i.on { background:var(--accent); }
+  .dn-dots i.cur { background:var(--waiting); }
+  .dag-node.cue-working .dn-dots i.cur { background:var(--working); }
+  .dag-node.cue-review .dn-dots i.cur { background:var(--review); }
+  .dn-foot { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11.5px; color:var(--muted); margin-top:2px; }
+  .dn-gap { margin-left:auto; font-family:var(--code); font-size:11px; }
+  .dn-end-desc { font-size:12px; line-height:1.5; color:var(--soft); }
+
+  /* ---- 5. 右側滑出詳情抽屜 ---- */
+  .drawer-backdrop {
+    position:fixed; inset:0; background:rgba(31,35,40,.22); z-index:40;
+    opacity:0; pointer-events:none; transition:opacity .18s;
+  }
+  .drawer-backdrop.open { opacity:1; pointer-events:auto; }
+
+  .drawer {
+    position:fixed; top:0; right:0; bottom:0; width:min(460px, 100vw);
+    background:var(--bg); border-left:1px solid var(--line);
+    box-shadow:-8px 0 28px rgba(31,35,40,.10);
+    z-index:50; display:flex; flex-direction:column;
+    transform:translateX(100%); transition:transform .2s cubic-bezier(.22,1,.36,1);
+  }
+  .drawer.open { transform:translateX(0); }
+
+  .dr-head { padding:16px 20px; border-bottom:1px solid var(--line); display:flex; align-items:flex-start; gap:12px; }
+  .dr-head-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+  .dr-head-meta { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .dr-head h2 { font-size:16.5px; font-weight:700; line-height:1.4; }
+  .dr-close {
+    width:30px; height:30px; border-radius:6px; border:1px solid var(--line);
+    background:var(--bg); color:var(--muted); font-size:16px; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; flex:none;
+  }
+  .dr-close:hover { border-color:var(--ink); color:var(--ink); }
+
+  .dr-body { flex:1; overflow-y:auto; padding:18px 20px 28px; display:flex; flex-direction:column; gap:20px; }
+  .dr-sec { display:flex; flex-direction:column; gap:9px; }
+  .dr-sec h3 { font-size:12.5px; font-weight:600; color:var(--muted); letter-spacing:.03em; }
+  .dr-stage-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px; }
+
+  .aw-card {
+    border:1px solid var(--line); border-radius:8px; padding:12px 14px;
+    background:var(--lane); display:flex; flex-direction:column; gap:8px;
+  }
+  .aw-card-hd { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .aw-card-title { font-size:13.5px; font-weight:600; color:var(--ink); line-height:1.45; }
+  .aw-kv { display:grid; grid-template-columns:52px minmax(0, 1fr); gap:6px 10px; font-size:13px; line-height:1.55; }
+  .aw-kv .k { color:var(--muted); font-size:12px; padding-top:1px; }
+  .aw-kv .v { color:var(--soft); overflow-wrap:anywhere; }
+  .aw-kv .v.next { color:var(--ink); font-weight:500; }
+  .aw-branch { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--muted); padding-top:4px; border-top:1px solid var(--line); }
+  .dirty { color:var(--waiting); font-weight:700; }
+  .dr-dep-group { display:flex; flex-wrap:wrap; gap:6px; }
+
+  /* ---- 空狀態與錯誤提示 ---- */
+  .empty-state {
+    padding:32px 24px; color:var(--muted);
+    border:1px dashed var(--dash); border-radius:10px; background:var(--lane);
+    display:flex; flex-direction:column; gap:10px; max-width:720px;
+  }
+  .empty-state h2 { font-size:16px; font-weight:700; color:var(--ink); }
+  .empty-state p { font-size:14px; color:var(--soft); line-height:1.65; }
+  .empty-cmd {
+    font:400 12.5px/1.65 var(--code); color:var(--ink);
+    background:var(--bg); border:1px solid var(--line); border-radius:6px;
+    padding:10px 14px; overflow-x:auto; user-select:all;
+  }
+
+  .toast {
+    position:fixed; bottom:22px; right:24px; z-index:60;
+    background:var(--ink); color:#fff; border-radius:8px; padding:10px 16px;
+    font-size:13.5px; box-shadow:0 8px 24px rgba(0,0,0,.18);
+    display:flex; align-items:center; gap:8px;
+    opacity:0; transform:translateY(8px); pointer-events:none;
+    transition:opacity .18s, transform .18s;
+  }
+  .toast.err { background:var(--error); }
+  .toast.show { opacity:1; transform:translateY(0); }
+
+  @media (max-width: 1120px) {
+    .ms-grid { grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); }
+    .d-card { grid-template-columns:minmax(0, 1fr); }
+    .d-right { border-left:none; border-top:1px solid var(--line); padding-left:0; padding-top:14px; }
+  }
+</style>
+</head>
+<body>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="main">
+  <header class="ptool">
+    <h1>全局觀</h1>
+    <div class="seg" id="modeSwitch" role="tablist" aria-label="檢視模式">
+      <button type="button" role="tab" data-mode="matrix" aria-selected="true" class="on">闖關跑道＋缺口清單</button>
+      <button type="button" role="tab" data-mode="dag" aria-selected="false">前後依賴推進樹 (DAG)</button>
+      <button type="button" role="tab" data-mode="both" aria-selected="false">雙視圖並覽</button>
+    </div>
+    <div class="tr">
+      <button type="button" class="chip-ask" id="globalAskChip" hidden></button>
+    </div>
+  </header>
+  <main class="content" id="app"></main>
+</div>
+
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true"></aside>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/aw.js"></script>
+<script>
+const { esc, hueVars, ageZh, STATE_LABEL } = AW;
+const POLL_MS = 2000;
+
+AW.initShell({ sync: true });
+AW.setActive('milestones');
+AW.loadCounts();
+AW.onFilter(() => render());
+
+const STAGES = [
+  { key: 'spec',   short: '1.規格',    label: '規格／對齊' },
+  { key: 'build',  short: '2.實作',    label: '開發中' },
+  { key: 'verify', short: '3.驗證/PR', label: '驗證／審查' },
+  { key: 'deploy', short: '4.部署交付', label: '部署／演練' },
+];
+const STAGE_ORDER = ['queued', 'spec', 'build', 'verify', 'deploy', 'done'];
+const STAGE_LABEL = {
+  queued: '尚未啟動',
+  spec: '1.規格',
+  build: '2.實作',
+  verify: '3.驗證/PR',
+  deploy: '4.部署交付',
+  done: '已完成',
+};
+
+const state = {
+  data: null,
+  lastPayloadJson: '',
+  activeMilestoneId: null,
+  mode: 'matrix',          // 'matrix' | 'dag' | 'both'
+  filter: 'all',           // 'all' | 'mine' | 'active' | 'queued'
+  doneExpanded: false,
+  selectedItemId: null,
+  hoveredDagId: null,
+  inFlight: 0,
+  kickingItemId: null,
+};
+
+let toastTimer = null;
+function showToast(msg, tone) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (tone === 'err' ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function daysLeftInfo(dueDate) {
+  if (!dueDate) return { text: '無死線', urgent: false };
+  const now = new Date();
+  const baseDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dueDate);
+  if (!m) return { text: dueDate, urgent: false };
+  const targetDay = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const diff = Math.round((targetDay - baseDay) / 86400000);
+  if (diff < 0) return { text: `逾期 ${Math.abs(diff)} 天`, urgent: true };
+  if (diff === 0) return { text: '今天到期', urgent: true };
+  return { text: `剩 ${diff} 天`, urgent: diff <= 3 };
+}
+
+function getMilestone(id) {
+  if (!state.data || !state.data.milestones.length) return null;
+  return state.data.milestones.find(m => m.id === id) || state.data.milestones[0];
+}
+
+function getItemMap(ms) {
+  return new Map((ms.items || []).map(it => [it.id, it]));
+}
+
+function linkedTasks(item) {
+  const map = (state.data && state.data.aw_tasks) || {};
+  return (item.aw_ids || []).map(id => map[id]).filter(Boolean);
+}
+
+function isDepsMet(item, itemMap) {
+  return (item.depends_on || []).every(depId => {
+    const dep = itemMap.get(depId);
+    return dep && dep.stage === 'done';
+  });
+}
+
+function computeCue(item, itemMap) {
+  const tasks = linkedTasks(item);
+  const activeTasks = tasks.filter(t => t.state !== 'done');
+  const askTask = activeTasks.find(t => t.ask);
+  const waitingTask = activeTasks.find(t => t.state === 'waiting');
+  const reviewTask = activeTasks.find(t => t.state === 'review');
+  const workingTask = activeTasks.find(t => t.state === 'working');
+  const needsMe = Boolean(askTask || waitingTask || reviewTask);
+  const depsMet = isDepsMet(item, itemMap);
+
+  if (item.stage === 'done') {
+    return { kind: 'done', label: '✓ 已完成', needsMe: false, askTask: null, workingTask: null, depsMet: true };
+  }
+  if (waitingTask || (askTask && !reviewTask)) {
+    return { kind: 'waiting', label: '🟡 等你拍板', needsMe: true, askTask: askTask || waitingTask, workingTask, depsMet };
+  }
+  if (reviewTask) {
+    return { kind: 'review', label: '🟣 待 Review', needsMe: true, askTask, workingTask, depsMet };
+  }
+  if (workingTask) {
+    return { kind: 'working', label: '🟢 Agent 執行中', needsMe: false, askTask: null, workingTask, depsMet };
+  }
+  if (item.external_wait) {
+    return { kind: 'external', label: '⚪ 等外部', needsMe: false, askTask: null, workingTask: null, depsMet };
+  }
+  if (item.stage === 'queued') {
+    return depsMet
+      ? { kind: 'ready', label: '🟢 前置就緒・可啟動', needsMe: false, askTask: null, workingTask: null, depsMet: true }
+      : { kind: 'queued', label: '⚫ 尚未啟動', needsMe: false, askTask: null, workingTask: null, depsMet: false };
+  }
+  return { kind: 'queued', label: '⚫ 待接手', needsMe: false, askTask: null, workingTask: null, depsMet };
+}
+
+function milestoneStats(ms) {
+  const itemMap = getItemMap(ms);
+  let done = 0, late = 0, mid = 0, queued = 0, needsMe = 0;
+  let checksDone = 0, checksTotal = 0;
+  for (const it of ms.items || []) {
+    if (it.stage === 'done') done++;
+    else if (it.stage === 'verify' || it.stage === 'deploy') late++;
+    else if (it.stage === 'spec' || it.stage === 'build') mid++;
+    else queued++;
+    const cue = computeCue(it, itemMap);
+    if (cue.needsMe && it.stage !== 'done') needsMe++;
+    for (const c of it.checks || []) {
+      checksTotal++;
+      if (c.done) checksDone++;
+    }
+  }
+  const total = (ms.items || []).length;
+  return {
+    total, done, late, mid, queued,
+    wip: late + mid,
+    needsMe,
+    checksDone, checksTotal,
+    pct: total ? Math.round((done / total) * 100) : 0,
+  };
+}
+
+function buildDagLayout(ms) {
+  const items = ms.items || [];
+  const itemMap = getItemMap(ms);
+  const memo = new Map();
+  function depthOf(id, visiting = new Set()) {
+    if (memo.has(id)) return memo.get(id);
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    const it = itemMap.get(id);
+    const deps = (it && it.depends_on ? it.depends_on : []).filter(d => itemMap.has(d));
+    const d = deps.length ? 1 + Math.max(...deps.map(dep => depthOf(dep, visiting))) : 0;
+    memo.set(id, d);
+    return d;
+  }
+
+  let maxCol = 0;
+  for (const it of items) maxCol = Math.max(maxCol, depthOf(it.id));
+
+  const downstream = new Map(items.map(it => [it.id, []]));
+  for (const it of items) {
+    for (const dep of it.depends_on || []) {
+      if (downstream.has(dep)) downstream.get(dep).push(it.id);
+    }
+  }
+  const sinks = items.filter(it => downstream.get(it.id).length === 0).map(it => it.id);
+  const endgameId = '__ENDGAME__';
+  const edges = [];
+  for (const it of items) {
+    for (const dep of it.depends_on || []) {
+      if (itemMap.has(dep)) edges.push({ from: dep, to: it.id });
+    }
+  }
+  for (const s of sinks) edges.push({ from: s, to: endgameId });
+
+  const cols = Array.from({ length: items.length ? maxCol + 1 : 0 }, () => []);
+  for (const it of items) cols[depthOf(it.id)].push(it);
+
+  const rowOrder = new Map();
+  cols.forEach((col, cIdx) => {
+    if (cIdx > 0) {
+      col.sort((a, b) => {
+        const avg = it => {
+          const ps = (it.depends_on || []).filter(d => rowOrder.has(d));
+          if (!ps.length) return 999;
+          return ps.reduce((s, d) => s + rowOrder.get(d), 0) / ps.length;
+        };
+        return avg(a) - avg(b);
+      });
+    }
+    col.forEach((it, rIdx) => rowOrder.set(it.id, rIdx));
+  });
+
+  const parentsMap = new Map(items.map(it => [it.id, [...(it.depends_on || [])]]));
+  parentsMap.set(endgameId, sinks);
+  const childrenMap = new Map(items.map(it => [it.id, [...downstream.get(it.id)]]));
+  for (const s of sinks) childrenMap.get(s).push(endgameId);
+  childrenMap.set(endgameId, []);
+
+  function collectAncestors(id) {
+    const out = new Set();
+    const stack = [...(parentsMap.get(id) || [])];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (out.has(cur)) continue;
+      out.add(cur);
+      for (const p of parentsMap.get(cur) || []) stack.push(p);
+    }
+    return out;
+  }
+  function collectDescendants(id) {
+    const out = new Set();
+    const stack = [...(childrenMap.get(id) || [])];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (out.has(cur)) continue;
+      out.add(cur);
+      for (const ch of childrenMap.get(cur) || []) stack.push(ch);
+    }
+    return out;
+  }
+
+  return { cols, edges, endgameId, sinks, collectAncestors, collectDescendants };
+}
+
+/* ---- 渲染：跨專案總覽條 & Endgame ---- */
+function renderSwitcher(visibleMilestones) {
+  const cards = visibleMilestones.map(ms => {
+    const st = milestoneStats(ms);
+    const due = daysLeftInfo(ms.due_date);
+    const isActive = ms.id === state.activeMilestoneId;
+    const pctDone = st.total ? (st.done / st.total) * 100 : 0;
+    const pctLate = st.total ? (st.late / st.total) * 100 : 0;
+    const pctMid = st.total ? (st.mid / st.total) * 100 : 0;
+    const pctQueued = Math.max(0, 100 - pctDone - pctLate - pctMid);
+    return `<button type="button" class="ms-card${isActive ? ' active' : ''}" data-ms-id="${esc(ms.id)}" aria-pressed="${isActive}">
+      <div class="ms-top">
+        <span class="proj-pill" style="${hueVars(ms.project)}">${esc(ms.project)}</span>
+        <span class="ms-due${due.urgent ? ' urgent' : ''}" title="目標日 ${esc(ms.due_date || '未定')}">${esc(due.text)}</span>
+      </div>
+      <div class="ms-title">${esc(ms.title)}</div>
+      <div class="seg-bar" aria-label="進度：已完成 ${st.done}、驗證收尾 ${st.late}、實作規格 ${st.mid}、未啟動 ${st.queued}">
+        ${pctDone ? `<span class="sb-done" style="width:${pctDone}%"></span>` : ''}
+        ${pctLate ? `<span class="sb-late" style="width:${pctLate}%"></span>` : ''}
+        ${pctMid ? `<span class="sb-mid" style="width:${pctMid}%"></span>` : ''}
+        ${pctQueued ? `<span class="sb-queued" style="width:${pctQueued}%"></span>` : ''}
+      </div>
+      <div class="ms-stats">
+        <span class="ms-ratio">${st.done} / ${st.total}</span>
+        <span>WIP ${st.wip}</span>
+        <span>驗收 ${st.checksDone}/${st.checksTotal}</span>
+        ${st.needsMe ? `<span class="ms-ask-badge">卡在我 ${st.needsMe}</span>` : ''}
+      </div>
+      <p class="ms-endgame" title="${esc(ms.endgame)}">${esc(ms.endgame)}</p>
+    </button>`;
+  }).join('');
+
+  return `<section class="switcher-section" aria-label="跨專案戰役總覽">
+    <div class="section-bar">
+      <h2>跨專案戰役總覽（${visibleMilestones.length} 個里程碑）</h2>
+      <div class="seg-legend">
+        <span><i style="background:var(--accent)"></i>已完成</span>
+        <span><i style="background:var(--review)"></i>驗證收尾</span>
+        <span><i style="background:var(--working)"></i>實作規格</span>
+        <span><i style="background:var(--line)"></i>未啟動</span>
+      </div>
+    </div>
+    <div class="ms-grid">${cards}</div>
+  </section>`;
+}
+
+function renderEndgameBanner(ms) {
+  const st = milestoneStats(ms);
+  const due = daysLeftInfo(ms.due_date);
+  return `<section class="endgame-banner" style="${hueVars(ms.project)}">
+    <div class="endgame-main">
+      <div class="endgame-eyebrow">
+        <span>🏁 最終完成態 (Endgame)</span>
+        <span class="proj-pill">${esc(ms.project)}</span>
+        <span class="muted">目標日 ${esc(ms.due_date || '未定')}（${esc(due.text)}）</span>
+      </div>
+      <div class="endgame-title">${esc(ms.title)}</div>
+      <p class="endgame-text">${esc(ms.endgame)}</p>
+    </div>
+    <div class="endgame-kpis">
+      <div class="kpi"><span class="kv">${st.done}/${st.total}</span><span class="kl">交付完成</span></div>
+      <div class="kpi"><span class="kv">${st.checksDone}/${st.checksTotal}</span><span class="kl">驗收條件</span></div>
+      <div class="kpi"><span class="kv">${st.wip}</span><span class="kl">推進前線</span></div>
+      <div class="kpi${st.needsMe ? ' warn' : ''}"><span class="kv">${st.needsMe}</span><span class="kl">卡在我身上</span></div>
+    </div>
+  </section>`;
+}
+
+/* ---- 渲染：View 1（闖關跑道＋缺口清單） ---- */
+function renderSubwayHtml(item, cueKind) {
+  const idx = STAGE_ORDER.indexOf(item.stage);
+  return `<div class="subway" role="group" aria-label="闖關階段">
+    ${STAGES.map((st, i) => {
+      const stepNum = i + 1;
+      const passed = idx > stepNum;
+      const current = idx === stepNum;
+      const cls = ['sw-step'];
+      if (passed) cls.push('passed');
+      if (current) {
+        cls.push('current');
+        if (cueKind === 'waiting') cls.push('cue-waiting');
+        else if (cueKind === 'review') cls.push('cue-review');
+        else if (cueKind === 'working') cls.push('cue-working');
+      }
+      return `<button type="button" class="${cls.join(' ')}" data-stage-item="${esc(item.id)}" data-stage-set="${st.key}" title="切換階段為：${st.label}">
+        <span class="sw-dot">${passed ? '✓' : ''}</span>
+        <span class="sw-label">${st.short}</span>
+      </button>`;
+    }).join('')}
+  </div>`;
+}
+
+function renderMatrixView(ms) {
+  const items = ms.items || [];
+  const itemMap = getItemMap(ms);
+  const doneItems = items.filter(it => it.stage === 'done');
+  const openItems = items.filter(it => it.stage !== 'done');
+
+  const counts = { all: openItems.length, mine: 0, active: 0, queued: 0 };
+  for (const it of openItems) {
+    const cue = computeCue(it, itemMap);
+    if (cue.needsMe) counts.mine++;
+    if (it.stage === 'queued') counts.queued++;
+    else counts.active++;
+  }
+
+  const filtered = openItems.filter(it => {
+    const cue = computeCue(it, itemMap);
+    if (state.filter === 'mine') return cue.needsMe;
+    if (state.filter === 'active') return it.stage !== 'queued';
+    if (state.filter === 'queued') return it.stage === 'queued';
+    return true;
+  });
+
+  const stageRank = { deploy: 1, verify: 2, build: 3, spec: 4, queued: 5 };
+  filtered.sort((a, b) => {
+    const ca = computeCue(a, itemMap), cb = computeCue(b, itemMap);
+    if (ca.needsMe !== cb.needsMe) return ca.needsMe ? -1 : 1;
+    const ra = stageRank[a.stage] || 9, rb = stageRank[b.stage] || 9;
+    if (ra !== rb) return ra - rb;
+    if (a.stage === 'queued' && b.stage === 'queued' && ca.depsMet !== cb.depsMet) return ca.depsMet ? -1 : 1;
+    return 0;
+  });
+
+  const doneStripHtml = `<div class="done-strip${state.doneExpanded ? ' open' : ''}">
+    <button type="button" class="done-toggle" id="doneStripToggle" aria-expanded="${state.doneExpanded}">
+      <span class="chk-ok">✓</span>
+      <span>已完成 ${doneItems.length} / ${items.length} 項交付項目</span>
+      <span class="muted" style="font-weight:400; font-size:12.5px;">${state.doneExpanded ? '點擊收合' : '點擊展開檢視'}</span>
+      <span class="chev">▼</span>
+    </button>
+    ${state.doneExpanded ? `<div class="done-list">
+      ${doneItems.length ? doneItems.map(it => {
+        const awBadges = (it.aw_ids || []).map(id => `<span class="aw-badge done">${esc(id)}</span>`).join('');
+        const cDone = (it.checks || []).filter(c => c.done).length;
+        const cTot = (it.checks || []).length;
+        return `<div class="done-row" data-open-item="${esc(it.id)}" tabindex="0">
+          <span style="color:var(--accent); font-weight:700;">✓</span>
+          <span class="dr-title">${esc(it.title)}</span>
+          <span class="code">${esc(it.id)}</span>
+          <span class="dr-right">${awBadges}<span class="code">${cDone}/${cTot}</span></span>
+        </div>`;
+      }).join('') : '<div class="done-row">目前尚未有已完成的交付項目</div>'}
+    </div>` : ''}
+  </div>`;
+
+  const cardsHtml = filtered.length ? filtered.map(it => {
+    const cue = computeCue(it, itemMap);
+    const tasks = linkedTasks(it);
+    const checks = it.checks || [];
+    const cDone = checks.filter(c => c.done).length;
+    const cTot = checks.length;
+    const remaining = cTot - cDone;
+    const allChecksDone = cTot > 0 && remaining === 0;
+
+    const cardCls = ['d-card'];
+    if (state.selectedItemId === it.id) cardCls.push('selected');
+    if (it.stage === 'queued') cardCls.push('is-queued');
+    if (cue.needsMe) cardCls.push('needs-me');
+    else if (cue.kind === 'working') cardCls.push('is-working');
+    else if (cue.kind === 'review') cardCls.push('is-review');
+
+    const awBadges = tasks.map(t =>
+      `<button type="button" class="aw-badge ${esc(t.state)}" data-open-item="${esc(it.id)}" title="${esc(t.title)}（${STATE_LABEL[t.state] || t.state}）">
+        <span class="dot"></span>${esc(t.id)}
+      </button>`
+    ).join('');
+
+    const cuePill = `<span class="cue-pill ${cue.kind}">${cue.kind === 'working' ? '<span class="live-pulse"></span>' : ''}${cue.label}</span>`;
+    const askBox = cue.askTask && cue.askTask.ask
+      ? `<div class="inline-ask"><strong>待決定</strong><span>${esc(cue.askTask.ask)}</span></div>` : '';
+    const extBox = it.external_wait
+      ? `<div class="inline-ext"><span>⚪</span><span><strong>等外部：</strong>${esc(it.external_wait)}</span></div>` : '';
+
+    const depsHtml = (it.depends_on || []).length
+      ? `<span>依賴：</span>` + it.depends_on.map(depId => {
+          const dep = itemMap.get(depId);
+          if (!dep) return '';
+          const met = dep.stage === 'done';
+          return `<button type="button" class="dep-pill ${met ? 'met' : 'unmet'}" data-open-item="${esc(dep.id)}" title="${esc(dep.title)}">
+            ${met ? '✓' : '⏳'}<span>${esc(dep.title)}</span>
+          </button>`;
+        }).join('')
+      : '<span>無前置依賴</span>';
+
+    const kicking = state.kickingItemId === it.id;
+    const actionHtml = it.stage === 'queued'
+      ? `<button type="button" class="btn kick-btn sm" data-kick-item="${esc(it.id)}"${kicking ? ' disabled' : ''}>${kicking ? '啟動中…' : '🚀 Kick 派工'}</button>`
+      : (it.stage === 'deploy' || allChecksDone)
+        ? `<button type="button" class="btn primary sm" data-complete-item="${esc(it.id)}">✓ 標為完成</button>`
+        : `<button type="button" class="btn sm" data-open-item="${esc(it.id)}">詳情</button>`;
+
+    const checksHtml = checks.length
+      ? `<ul class="check-list">${checks.map((c, idx) =>
+          `<li class="check-item${c.done ? ' is-done' : ''}">
+            <label>
+              <input type="checkbox" data-check-item="${esc(it.id)}" data-check-idx="${idx}"${c.done ? ' checked' : ''}>
+              <span>${esc(c.text)}</span>
+            </label>
+          </li>`
+        ).join('')}</ul>`
+      : '<p class="gaps-empty">尚未填寫驗收條件（進入 1.規格 完成後由 Agent 補齊）。</p>';
+
+    const gapBadge = cTot === 0
+      ? '<span class="gaps-count">待補 DoD</span>'
+      : `<span class="gaps-count${allChecksDone ? ' all-done' : ''}">${allChecksDone ? '全部達標' : `剩 ${remaining} 項`} · ${cDone}/${cTot}</span>`;
+
+    return `<article class="${cardCls.join(' ')}" data-card-id="${esc(it.id)}">
+      <div class="d-left">
+        <div class="d-head">
+          <button type="button" class="d-title-btn" data-open-item="${esc(it.id)}">${esc(it.title)}</button>
+        </div>
+        <div class="d-meta">
+          ${cuePill}
+          ${awBadges}
+          <span class="code">${esc(it.id)}</span>
+        </div>
+        ${askBox}
+        ${extBox}
+        ${renderSubwayHtml(it, cue.kind)}
+        <div class="d-foot">
+          ${depsHtml}
+          <div class="d-foot-actions">${actionHtml}</div>
+        </div>
+      </div>
+      <div class="d-right">
+        <div class="gaps-head">
+          <span>缺口清單（Exit Criteria）</span>
+          ${gapBadge}
+        </div>
+        ${checksHtml}
+      </div>
+    </article>`;
+  }).join('') : `<div class="empty-state"><p>這個篩選條件下沒有項目。切換「全部」或展開上方已完成清單。</p></div>`;
+
+  return `<section class="view-block" aria-label="闖關跑道與缺口清單">
+    <div class="view-toolbar">
+      <h3>闖關跑道＋缺口清單</h3>
+      <div class="filter-pills" role="group" aria-label="狀態篩選">
+        <button type="button" class="fpill${state.filter === 'all' ? ' on' : ''}" data-filter="all">全部 <span class="fc">${counts.all}</span></button>
+        <button type="button" class="fpill warn-pill${state.filter === 'mine' ? ' on' : ''}" data-filter="mine">🟡 卡在我身上 <span class="fc">${counts.mine}</span></button>
+        <button type="button" class="fpill${state.filter === 'active' ? ' on' : ''}" data-filter="active">進行中 <span class="fc">${counts.active}</span></button>
+        <button type="button" class="fpill${state.filter === 'queued' ? ' on' : ''}" data-filter="queued">未啟動 <span class="fc">${counts.queued}</span></button>
+      </div>
+    </div>
+    ${doneStripHtml}
+    <div class="d-list">${cardsHtml}</div>
+  </section>`;
+}
+
+/* ---- 渲染：View 2（前後依賴推進樹 DAG） ---- */
+function renderDagView(ms) {
+  const itemMap = getItemMap(ms);
+  const dag = buildDagLayout(ms);
+  const st = milestoneStats(ms);
+  const focusId = state.hoveredDagId || state.selectedItemId;
+
+  let focusSummary = '移到或點擊任一節點，高亮上游依賴與下游受阻鏈';
+  let upSet = new Set(), downSet = new Set();
+  if (focusId && (itemMap.has(focusId) || focusId === dag.endgameId)) {
+    upSet = dag.collectAncestors(focusId);
+    downSet = dag.collectDescendants(focusId);
+    const focusName = focusId === dag.endgameId ? '最終完成態 (Endgame)' : itemMap.get(focusId).title;
+    const downDeliverables = [...downSet].filter(x => x !== dag.endgameId).length;
+    focusSummary = `焦點：<strong>${esc(focusName)}</strong> — 前置 ${upSet.size} 項 · 影響下游 ${downDeliverables} 項${downSet.has(dag.endgameId) ? '（→ 最終完成態）' : ''}`;
+  }
+
+  const colLabels = dag.cols.map((col, idx) => {
+    const allDone = col.every(it => it.stage === 'done');
+    const anyActive = col.some(it => it.stage !== 'done' && it.stage !== 'queued');
+    if (allDone) return `第 ${idx + 1} 層 · 已完成`;
+    if (anyActive) return `第 ${idx + 1} 層 · 推進前線`;
+    return `第 ${idx + 1} 層 · 後續排隊`;
+  });
+
+  const colsHtml = dag.cols.map((col, cIdx) => {
+    const nodesHtml = col.map(it => {
+      const cue = computeCue(it, itemMap);
+      const isDone = it.stage === 'done';
+      const isQueued = it.stage === 'queued';
+      const cls = ['dag-node'];
+      if (isDone) cls.push('st-done');
+      else if (isQueued) cls.push('st-queued');
+      else {
+        cls.push('st-frontier');
+        if (cue.kind === 'waiting') cls.push('cue-waiting');
+        else if (cue.kind === 'review') cls.push('cue-review');
+        else if (cue.kind === 'working') cls.push('cue-working');
+      }
+
+      if (focusId) {
+        if (focusId === it.id) cls.push('hi-self');
+        else if (upSet.has(it.id)) cls.push('hi-up');
+        else if (downSet.has(it.id)) cls.push('hi-down');
+        else cls.push('dim');
+      }
+
+      const stageIdx = STAGE_ORDER.indexOf(it.stage);
+      const dots = [1, 2, 3, 4].map(n => {
+        if (stageIdx > n) return '<i class="on"></i>';
+        if (stageIdx === n) return '<i class="cur"></i>';
+        return '<i></i>';
+      }).join('');
+
+      const checks = it.checks || [];
+      const rem = checks.filter(c => !c.done).length;
+      const tot = checks.length;
+      const awShort = (it.aw_ids || []).slice(0, 2).join(', ');
+      const gapText = isDone ? `${tot}/${tot}` : (tot === 0 ? '待補' : `缺 ${rem}`);
+
+      return `<button type="button" class="${cls.join(' ')}" data-dag-node="${esc(it.id)}" data-open-item="${esc(it.id)}">
+        <div class="dn-top">
+          <span class="dn-stage">${STAGE_LABEL[it.stage]}</span>
+          <span class="code">${esc(it.id)}</span>
+        </div>
+        <div class="dn-title">${esc(it.title)}</div>
+        <div class="dn-dots" aria-hidden="true">${dots}</div>
+        <div class="dn-foot">
+          <span>${isDone ? '✓ 達標' : cue.label}</span>
+          <span class="dn-gap">${gapText}</span>
+        </div>
+        ${awShort ? `<div class="code" style="font-size:11px;">${esc(awShort)}</div>` : ''}
+      </button>`;
+    }).join('');
+    return `<div class="dag-col"><div class="dag-col-hd">${colLabels[cIdx]}</div>${nodesHtml}</div>`;
+  }).join('');
+
+  const endCls = ['dag-node', 'st-endgame'];
+  if (focusId) {
+    if (focusId === dag.endgameId) endCls.push('hi-self');
+    else if (downSet.has(dag.endgameId)) endCls.push('hi-down');
+    else endCls.push('dim');
+  }
+  const endgameColHtml = `<div class="dag-col">
+    <div class="dag-col-hd">終點</div>
+    <div class="${endCls.join(' ')}" data-dag-node="${dag.endgameId}" tabindex="0">
+      <div class="dn-top"><span class="dn-stage" style="color:var(--accent);">🏁 最終完成態</span><span class="code">${st.done}/${st.total}</span></div>
+      <div class="dn-title">${esc(ms.title)}</div>
+      <p class="dn-end-desc">${esc(ms.endgame)}</p>
+      <div class="dn-foot"><span>完成度 ${st.pct}%</span><span class="dn-gap">驗收 ${st.checksDone}/${st.checksTotal}</span></div>
+    </div>
+  </div>`;
+
+  return `<section class="view-block" aria-label="前後依賴推進樹">
+    <div class="view-toolbar">
+      <h3>前後依賴推進樹（DAG）</h3>
+      <span class="muted" style="font-size:13px;">左→右為拓樸推進順序；中央高亮為目前推進前線 (Frontier)</span>
+    </div>
+    <div class="dag-shell">
+      <div class="dag-bar">
+        <div class="dag-legend">
+          <span><i class="dl-sw done"></i>已完成</span>
+          <span><i class="dl-sw front"></i>推進前線 (Frontier)</span>
+          <span><i class="dl-sw queued"></i>排隊等待</span>
+          <span><i class="dl-sw end"></i>最終完成態</span>
+        </div>
+        <div class="dag-focus-bar" id="dagFocusBar">${focusSummary}</div>
+      </div>
+      <div class="dag-viewport" id="dagViewport">
+        <div class="dag-canvas" id="dagCanvas">
+          <svg class="dag-edges" id="dagEdges" aria-hidden="true"></svg>
+          ${colsHtml}
+          ${endgameColHtml}
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function drawDagEdges() {
+  const canvas = document.getElementById('dagCanvas');
+  const svg = document.getElementById('dagEdges');
+  if (!canvas || !svg) return;
+
+  const ms = getMilestone(state.activeMilestoneId);
+  if (!ms) return;
+  const itemMap = getItemMap(ms);
+  const dag = buildDagLayout(ms);
+  const focusId = state.hoveredDagId || state.selectedItemId;
+  const upSet = focusId ? dag.collectAncestors(focusId) : new Set();
+  const downSet = focusId ? dag.collectDescendants(focusId) : new Set();
+
+  const cRect = canvas.getBoundingClientRect();
+  const w = canvas.scrollWidth;
+  const h = canvas.scrollHeight;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('width', w);
+  svg.setAttribute('height', h);
+
+  const nodeRects = new Map();
+  for (const el of canvas.querySelectorAll('[data-dag-node]')) {
+    const r = el.getBoundingClientRect();
+    nodeRects.set(el.dataset.dagNode, {
+      left: r.left - cRect.left + canvas.scrollLeft,
+      right: r.right - cRect.left + canvas.scrollLeft,
+      cy: (r.top + r.bottom) / 2 - cRect.top + canvas.scrollTop,
+    });
+  }
+
+  const defs = `<defs>
+    <marker id="arr-def" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#C4C4BE"/>
+    </marker>
+    <marker id="arr-done" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6AAFAE"/>
+    </marker>
+    <marker id="arr-up" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0E7C7B"/>
+    </marker>
+    <marker id="arr-down" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#C77700"/>
+    </marker>
+  </defs>`;
+
+  const paths = dag.edges.map(e => {
+    const a = nodeRects.get(e.from);
+    const b = nodeRects.get(e.to);
+    if (!a || !b) return '';
+    const x1 = a.right + 1;
+    const y1 = a.cy;
+    const x2 = b.left - 3;
+    const y2 = b.cy;
+    const dx = Math.max(28, (x2 - x1) * 0.48);
+    const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+
+    const fromItem = itemMap.get(e.from);
+    const cls = ['dag-edge'];
+    let marker = 'url(#arr-def)';
+    if (fromItem && fromItem.stage === 'done') {
+      cls.push('edge-done');
+      marker = 'url(#arr-done)';
+    }
+
+    if (focusId) {
+      const isUpEdge = (e.to === focusId || upSet.has(e.to)) && upSet.has(e.from);
+      const isDownEdge = (e.from === focusId || downSet.has(e.from)) && downSet.has(e.to);
+      if (isUpEdge) { cls.push('hi-up'); marker = 'url(#arr-up)'; }
+      else if (isDownEdge) { cls.push('hi-down'); marker = 'url(#arr-down)'; }
+      else cls.push('dim');
+    }
+
+    return `<path class="${cls.join(' ')}" d="${d}" marker-end="${marker}" data-from="${esc(e.from)}" data-to="${esc(e.to)}"/>`;
+  }).join('');
+
+  svg.innerHTML = defs + paths;
+}
+
+function updateDagHighlightOnly() {
+  const canvas = document.getElementById('dagCanvas');
+  if (!canvas) return;
+  const ms = getMilestone(state.activeMilestoneId);
+  if (!ms) return;
+  const itemMap = getItemMap(ms);
+  const dag = buildDagLayout(ms);
+  const focusId = state.hoveredDagId || state.selectedItemId;
+  const upSet = focusId ? dag.collectAncestors(focusId) : new Set();
+  const downSet = focusId ? dag.collectDescendants(focusId) : new Set();
+
+  for (const el of canvas.querySelectorAll('[data-dag-node]')) {
+    const id = el.dataset.dagNode;
+    el.classList.remove('dim', 'hi-self', 'hi-up', 'hi-down');
+    if (!focusId) continue;
+    if (id === focusId) el.classList.add('hi-self');
+    else if (upSet.has(id)) el.classList.add('hi-up');
+    else if (downSet.has(id)) el.classList.add('hi-down');
+    else el.classList.add('dim');
+  }
+
+  const bar = document.getElementById('dagFocusBar');
+  if (bar) {
+    if (focusId && (itemMap.has(focusId) || focusId === dag.endgameId)) {
+      const focusName = focusId === dag.endgameId ? '最終完成態 (Endgame)' : itemMap.get(focusId).title;
+      const downDeliverables = [...downSet].filter(x => x !== dag.endgameId).length;
+      bar.innerHTML = `焦點：<strong>${esc(focusName)}</strong> — 前置 ${upSet.size} 項 · 影響下游 ${downDeliverables} 項${downSet.has(dag.endgameId) ? '（→ 最終完成態）' : ''}`;
+    } else {
+      bar.textContent = '移到或點擊任一節點，高亮上游依賴與下游受阻鏈';
+    }
+  }
+  drawDagEdges();
+}
+
+/* ---- 渲染：右側滑出詳情抽屜 ---- */
+function renderDrawer() {
+  const drawer = document.getElementById('drawer');
+  const backdrop = document.getElementById('drawerBackdrop');
+  if (!state.selectedItemId || !state.data) {
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+    backdrop.classList.remove('open');
+    return;
+  }
+
+  const ms = getMilestone(state.activeMilestoneId);
+  if (!ms) return;
+  const itemMap = getItemMap(ms);
+  const item = itemMap.get(state.selectedItemId);
+  if (!item) {
+    state.selectedItemId = null;
+    renderDrawer();
+    return;
+  }
+
+  const cue = computeCue(item, itemMap);
+  const tasks = linkedTasks(item);
+  const stageIdx = STAGE_ORDER.indexOf(item.stage);
+  const nextStage = stageIdx < STAGE_ORDER.length - 1 ? STAGE_ORDER[stageIdx + 1] : null;
+  const downstreamItems = (ms.items || []).filter(other => (other.depends_on || []).includes(item.id));
+  const kicking = state.kickingItemId === item.id;
+
+  const awCardsHtml = tasks.length ? tasks.map(t => `
+    <div class="aw-card">
+      <div class="aw-card-hd">
+        <span class="aw-badge ${esc(t.state)}"><span class="dot"></span>${esc(t.id)}</span>
+        <span class="state ${esc(t.state)}">${STATE_LABEL[t.state] || t.state}</span>
+        <span class="muted" style="margin-left:auto; font-size:12px;">${ageZh(t.updated_at)}</span>
+      </div>
+      <div class="aw-card-title">${esc(t.title)}</div>
+      ${t.ask ? `<div class="inline-ask"><strong>待決定</strong><span>${esc(t.ask)}</span></div>` : ''}
+      <div class="aw-kv">
+        <span class="k">下一步</span><span class="v next">${esc(t.next || '—')}</span>
+        <span class="k">進度</span><span class="v">${esc(t.summary || '—')}</span>
+      </div>
+      <div class="aw-branch">
+        <span class="code">⎇ ${esc(t.branch || '—')}${t.dirty ? ' <span class="dirty">*</span>' : ''}</span>
+      </div>
+    </div>
+  `).join('') : `<div class="aw-card" style="align-items:flex-start;">
+    <span class="muted" style="font-size:13px;">尚未關聯任何 AW 執行任務。</span>
+    <button type="button" class="btn kick-btn sm" data-kick-item="${esc(item.id)}"${kicking ? ' disabled' : ''}>${kicking ? '啟動中…' : '🚀 Kick 派工建立 AW 任務'}</button>
+  </div>`;
+
+  const checks = item.checks || [];
+  const checksHtml = checks.length
+    ? `<ul class="check-list">${checks.map((c, idx) =>
+        `<li class="check-item${c.done ? ' is-done' : ''}">
+          <label>
+            <input type="checkbox" data-check-item="${esc(item.id)}" data-check-idx="${idx}"${c.done ? ' checked' : ''}>
+            <span>${esc(c.text)}</span>
+          </label>
+        </li>`
+      ).join('')}</ul>`
+    : '<p class="gaps-empty">尚未填寫驗收條件。</p>';
+
+  const upDepsHtml = (item.depends_on || []).length
+    ? item.depends_on.map(depId => {
+        const dep = itemMap.get(depId);
+        if (!dep) return '';
+        const met = dep.stage === 'done';
+        return `<button type="button" class="dep-pill ${met ? 'met' : 'unmet'}" data-open-item="${esc(dep.id)}">${met ? '✓' : '⏳'}<span>${esc(dep.title)}</span></button>`;
+      }).join('')
+    : '<span class="muted" style="font-size:13px;">無前置依賴</span>';
+
+  const downDepsHtml = downstreamItems.length
+    ? downstreamItems.map(ch =>
+        `<button type="button" class="dep-pill" data-open-item="${esc(ch.id)}">→ <span>${esc(ch.title)}</span></button>`
+      ).join('')
+    : '<span class="muted" style="font-size:13px;">直接收斂至 🏁 最終完成態 (Endgame)</span>';
+
+  drawer.innerHTML = `
+    <div class="dr-head">
+      <div class="dr-head-text">
+        <div class="dr-head-meta">
+          <span class="proj-pill" style="${hueVars(ms.project)}">${esc(ms.project)}</span>
+          <span class="code">${esc(item.id)}</span>
+          <span class="cue-pill ${cue.kind}">${cue.label}</span>
+        </div>
+        <h2 id="drawerTitle">${esc(item.title)}</h2>
+      </div>
+      <button type="button" class="dr-close" id="drawerClose" aria-label="關閉詳情">✕</button>
+    </div>
+    <div class="dr-body">
+      ${item.external_wait ? `<div class="inline-ext"><span>⚪</span><span><strong>外部等待：</strong>${esc(item.external_wait)}</span></div>` : ''}
+
+      <section class="dr-sec">
+        <h3>推進階段（點擊節點可直接切換）</h3>
+        ${renderSubwayHtml(item, cue.kind)}
+        <div class="dr-stage-actions">
+          ${item.stage === 'queued'
+            ? `<button type="button" class="btn kick-btn" data-kick-item="${esc(item.id)}"${kicking ? ' disabled' : ''}>${kicking ? '啟動中…' : '🚀 Kick 派工啟動'}</button>`
+            : ''}
+          ${nextStage
+            ? `<button type="button" class="btn primary" data-stage-item="${esc(item.id)}" data-stage-set="${nextStage}">推進至：${STAGE_LABEL[nextStage]} →</button>`
+            : `<button type="button" class="btn" data-stage-item="${esc(item.id)}" data-stage-set="verify">重新開啟（回到驗證）</button>`}
+        </div>
+      </section>
+
+      <section class="dr-sec">
+        <h3>缺口清單（${checks.filter(c => c.done).length} / ${checks.length}）</h3>
+        ${checksHtml}
+      </section>
+
+      <section class="dr-sec">
+        <h3>關聯 AW 任務（${tasks.length}）</h3>
+        ${awCardsHtml}
+      </section>
+
+      <section class="dr-sec">
+        <h3>前置依賴（上游）</h3>
+        <div class="dr-dep-group">${upDepsHtml}</div>
+      </section>
+
+      <section class="dr-sec">
+        <h3>受此項阻擋（下游）</h3>
+        <div class="dr-dep-group">${downDepsHtml}</div>
+      </section>
+    </div>
+  `;
+
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  backdrop.classList.add('open');
+}
+
+/* ---- 主渲染入口 ---- */
+function render() {
+  const app = document.getElementById('app');
+  if (!state.data) {
+    app.innerHTML = '<p class="muted">載入中…</p>';
+    return;
+  }
+
+  const allMilestones = state.data.milestones || [];
+  AW.setTabNote('milestones', allMilestones.length ? String(allMilestones.length) : '');
+  AW.addProjects(allMilestones.map(m => m.project));
+
+  const visibleMilestones = allMilestones.filter(m => !AW.isHidden(m.project));
+
+  // Global needs-me chip
+  let totalNeedsMe = 0;
+  for (const m of visibleMilestones) totalNeedsMe += milestoneStats(m).needsMe;
+  const chip = document.getElementById('globalAskChip');
+  chip.hidden = totalNeedsMe === 0;
+  chip.textContent = `🟡 ${totalNeedsMe} 項等你拍板／Review`;
+
+  if (!allMilestones.length) {
+    app.innerHTML = `<section class="empty-state">
+      <h2>尚未建立任何里程碑</h2>
+      <p>「全局觀」用來追蹤跨對話、跨 PR 的長期交付目標（終局、階段進度、缺口清單與前後依賴）。在終端機建立第一個里程碑，或在規劃討論結束後讓 Agent 自動同步：</p>
+      <div class="empty-cmd">aw milestone init --id my-launch --project my-app --title "正式上線" --endgame "所有核心流程通過驗收並上線"</div>
+      <div class="empty-cmd">aw milestone sync milestone.json</div>
+    </section>`;
+    state.selectedItemId = null;
+    renderDrawer();
+    return;
+  }
+
+  if (!visibleMilestones.length) {
+    app.innerHTML = `<div class="empty-state"><p>${esc(AW.ALL_HIDDEN_TEXT)}</p></div>`;
+    state.selectedItemId = null;
+    renderDrawer();
+    return;
+  }
+
+  if (!visibleMilestones.some(m => m.id === state.activeMilestoneId)) {
+    state.activeMilestoneId = visibleMilestones[0].id;
+    state.selectedItemId = null;
+    state.hoveredDagId = null;
+  }
+
+  const prevDagScroll = document.getElementById('dagViewport') ? document.getElementById('dagViewport').scrollLeft : 0;
+  const ms = getMilestone(state.activeMilestoneId);
+
+  let viewsHtml = '';
+  if (state.mode === 'matrix') {
+    viewsHtml = renderMatrixView(ms);
+  } else if (state.mode === 'dag') {
+    viewsHtml = renderDagView(ms);
+  } else {
+    viewsHtml = renderDagView(ms) + renderMatrixView(ms);
+  }
+
+  app.innerHTML = renderSwitcher(visibleMilestones) + renderEndgameBanner(ms) + viewsHtml;
+  const nextDagVp = document.getElementById('dagViewport');
+  if (nextDagVp && prevDagScroll) nextDagVp.scrollLeft = prevDagScroll;
+
+  renderDrawer();
+
+  if (state.mode === 'dag' || state.mode === 'both') {
+    requestAnimationFrame(drawDagEdges);
+  }
+}
+
+/* ---- API 寫入（POST /api/milestones/...） ---- */
+async function errorText(response) {
+  try {
+    const body = await response.clone().json();
+    if (body && body.error) return String(body.error);
+  } catch (e) { /* ignore */ }
+  return `HTTP ${response.status}`;
+}
+
+function replaceMilestone(updated) {
+  if (!state.data || !updated || !updated.id) return;
+  const idx = state.data.milestones.findIndex(m => m.id === updated.id);
+  if (idx >= 0) state.data.milestones[idx] = updated;
+  state.lastPayloadJson = '';
+}
+
+async function toggleCheck(itemId, idx) {
+  const ms = getMilestone(state.activeMilestoneId);
+  if (!ms) return;
+  const item = (ms.items || []).find(i => i.id === itemId);
+  if (!item || !item.checks[idx]) return;
+
+  const prevDone = item.checks[idx].done;
+  const nextDone = !prevDone;
+  item.checks[idx].done = nextDone;
+  render();
+
+  state.inFlight++;
+  try {
+    const url = `/api/milestones/${encodeURIComponent(ms.id)}/items/${encodeURIComponent(itemId)}/check`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AW': '1' },
+      body: JSON.stringify({ index: idx, done: nextDone }),
+    });
+    if (!res.ok) throw new Error(await errorText(res));
+    const updated = await res.json();
+    replaceMilestone(updated);
+    const updatedItem = (updated.items || []).find(i => i.id === itemId);
+    if (updatedItem && updatedItem.checks.length > 0 && updatedItem.checks.every(c => c.done) && updatedItem.stage !== 'done') {
+      showToast(`「${updatedItem.title}」所有缺口已勾選，可按「標為完成」收尾`);
+    }
+    render();
+  } catch (err) {
+    item.checks[idx].done = prevDone;
+    render();
+    showToast(`更新缺口失敗：${err.message || err}`, 'err');
+  } finally {
+    state.inFlight = Math.max(0, state.inFlight - 1);
+  }
+}
+
+async function setItemStage(itemId, nextStage) {
+  const ms = getMilestone(state.activeMilestoneId);
+  if (!ms) return;
+  const item = (ms.items || []).find(i => i.id === itemId);
+  if (!item || !STAGE_ORDER.includes(nextStage)) return;
+
+  const prevStage = item.stage;
+  item.stage = nextStage;
+  render();
+
+  state.inFlight++;
+  try {
+    const url = `/api/milestones/${encodeURIComponent(ms.id)}/items/${encodeURIComponent(itemId)}/stage`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AW': '1' },
+      body: JSON.stringify({ stage: nextStage }),
+    });
+    if (!res.ok) throw new Error(await errorText(res));
+    const updated = await res.json();
+    replaceMilestone(updated);
+    showToast(nextStage === 'done' ? `✓ 已完成：${item.title}` : `已切換階段 → ${STAGE_LABEL[nextStage]}`);
+    render();
+  } catch (err) {
+    item.stage = prevStage;
+    render();
+    showToast(`切換階段失敗：${err.message || err}`, 'err');
+  } finally {
+    state.inFlight = Math.max(0, state.inFlight - 1);
+  }
+}
+
+async function kickItem(itemId) {
+  const ms = getMilestone(state.activeMilestoneId);
+  if (!ms) return;
+  state.kickingItemId = itemId;
+  render();
+
+  state.inFlight++;
+  try {
+    const url = `/api/milestones/${encodeURIComponent(ms.id)}/items/${encodeURIComponent(itemId)}/kick`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AW': '1' },
+      body: JSON.stringify({ agent: 'claude', worktree: false }),
+    });
+    if (!res.ok) throw new Error(await errorText(res));
+    const result = await res.json();
+    if (result && result.milestone) replaceMilestone(result.milestone);
+    showToast(`🚀 已派工 ${result.aw_id || ''} → 進入「1.規格」`);
+    state.kickingItemId = null;
+    render();
+    tick();
+  } catch (err) {
+    state.kickingItemId = null;
+    render();
+    showToast(`派工失敗：${err.message || err}`, 'err');
+  } finally {
+    state.inFlight = Math.max(0, state.inFlight - 1);
+  }
+}
+
+/* ---- 事件委派 ---- */
+document.getElementById('modeSwitch').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-mode]');
+  if (!btn) return;
+  state.mode = btn.dataset.mode;
+  for (const b of document.querySelectorAll('#modeSwitch button')) {
+    const on = b.dataset.mode === state.mode;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+  render();
+});
+
+document.getElementById('globalAskChip').addEventListener('click', () => {
+  if (state.mode === 'dag') {
+    state.mode = 'both';
+    for (const b of document.querySelectorAll('#modeSwitch button')) {
+      const on = b.dataset.mode === 'both';
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', String(on));
+    }
+  }
+  state.filter = 'mine';
+  const cur = getMilestone(state.activeMilestoneId);
+  if (cur && milestoneStats(cur).needsMe === 0) {
+    const hit = (state.data.milestones || []).find(m => !AW.isHidden(m.project) && milestoneStats(m).needsMe > 0);
+    if (hit) state.activeMilestoneId = hit.id;
+  }
+  render();
+});
+
+function handleActionClick(e) {
+  const msBtn = e.target.closest('button[data-ms-id]');
+  if (msBtn) {
+    state.activeMilestoneId = msBtn.dataset.msId;
+    state.selectedItemId = null;
+    state.hoveredDagId = null;
+    state.filter = 'all';
+    render();
+    return;
+  }
+  const filterBtn = e.target.closest('button[data-filter]');
+  if (filterBtn) {
+    state.filter = filterBtn.dataset.filter;
+    render();
+    return;
+  }
+  if (e.target.closest('#doneStripToggle')) {
+    state.doneExpanded = !state.doneExpanded;
+    render();
+    return;
+  }
+  const stageBtn = e.target.closest('button[data-stage-item]');
+  if (stageBtn) {
+    setItemStage(stageBtn.dataset.stageItem, stageBtn.dataset.stageSet);
+    return;
+  }
+  const kickBtn = e.target.closest('button[data-kick-item]');
+  if (kickBtn) {
+    kickItem(kickBtn.dataset.kickItem);
+    return;
+  }
+  const completeBtn = e.target.closest('button[data-complete-item]');
+  if (completeBtn) {
+    setItemStage(completeBtn.dataset.completeItem, 'done');
+    return;
+  }
+  const openEl = e.target.closest('[data-open-item]');
+  if (openEl) {
+    state.selectedItemId = openEl.dataset.openItem;
+    render();
+    return;
+  }
+  if (e.target.closest('#drawerClose')) {
+    state.selectedItemId = null;
+    render();
+  }
+}
+
+document.getElementById('app').addEventListener('click', handleActionClick);
+document.getElementById('drawer').addEventListener('click', handleActionClick);
+
+function handleCheckChange(e) {
+  const box = e.target.closest('input[data-check-item]');
+  if (!box) return;
+  toggleCheck(box.dataset.checkItem, Number(box.dataset.checkIdx));
+}
+document.getElementById('app').addEventListener('change', handleCheckChange);
+document.getElementById('drawer').addEventListener('change', handleCheckChange);
+
+document.getElementById('app').addEventListener('mouseover', e => {
+  const node = e.target.closest('[data-dag-node]');
+  const nextId = node ? node.dataset.dagNode : null;
+  if (nextId !== state.hoveredDagId) {
+    state.hoveredDagId = nextId;
+    updateDagHighlightOnly();
+  }
+});
+document.getElementById('app').addEventListener('mouseleave', () => {
+  if (state.hoveredDagId !== null) {
+    state.hoveredDagId = null;
+    updateDagHighlightOnly();
+  }
+});
+
+document.getElementById('drawerBackdrop').addEventListener('click', () => {
+  state.selectedItemId = null;
+  render();
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && state.selectedItemId) {
+    state.selectedItemId = null;
+    render();
+  }
+});
+
+window.addEventListener('resize', () => {
+  if (state.mode === 'dag' || state.mode === 'both') drawDagEdges();
+});
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => {
+    if (state.mode === 'dag' || state.mode === 'both') drawDagEdges();
+  });
+}
+
+/* ---- 2 秒輪詢（不打斷正在送出的變更與既有 UI 狀態） ---- */
+function setSyncStatus(ok, label) {
+  const hb = document.getElementById('hb');
+  const dot = document.getElementById('hbdot');
+  const text = document.getElementById('hbtext');
+  if (!hb || !text) return;
+  hb.classList.toggle('err', !ok);
+  text.textContent = label;
+  if (ok && dot) {
+    dot.classList.remove('beat');
+    void dot.offsetWidth;
+    dot.classList.add('beat');
+  }
+}
+
+async function tick() {
+  if (state.inFlight > 0) return;
+  try {
+    const res = await fetch('/milestones.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    if (state.inFlight > 0) return;
+    const now = new Date();
+    const hhmmss = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+    setSyncStatus(true, `已同步 · ${hhmmss}`);
+
+    // 只比對業務資料（忽略 generated_at），沒變就不重畫 DOM
+    const sig = JSON.stringify({ milestones: json.milestones, aw_tasks: json.aw_tasks });
+    if (sig !== state.lastPayloadJson) {
+      state.lastPayloadJson = sig;
+      state.data = json;
+      render();
+    }
+  } catch (err) {
+    setSyncStatus(false, '連不上 aw serve');
+  }
+}
+
+tick();
+setInterval(tick, POLL_MS);
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 ---
 name: aw
-description: Maintain a concise Active Work cue for the current task with the local `aw` CLI. Use when the user explicitly invokes `$aw` to start or resume tracked work, inspect active work, update the current cue, mark work waiting or ready for review, or finish a tracked task.
+description: Maintain a concise Active Work cue for the current task and track multi-session milestones with the local `aw` CLI. Use when the user explicitly invokes `$aw` to start or resume tracked work, inspect active work, update the current cue, mark work waiting or ready for review, finish a tracked task, or manage `aw milestone` global views.
 ---
 
 # Active Work
@@ -133,6 +133,45 @@ aw done AW-0001 --summary "Implemented and verified invoice rounding"
 
 If an `aw` command fails, do not silently claim that the cue was updated.
 Continue safe task work when possible and report the cue failure briefly.
+
+## Milestones / Global View (`aw milestone`)
+
+Use milestones **only for multi-session / multi-PR initiatives** — never for
+one-off bug fixes or single-turn tasks. Milestones power `/milestones` in
+`aw serve` without duplicating task cues.
+
+- **Plan → Map**: After an architecture or planning discussion, offer to (or
+  run) `aw milestone sync <file-or-dash>` to write the milestone (`endgame`,
+  `items[]`, `depends_on[]`, initial `checks[]`).
+- **Spec → DoD**: Queued items do not need full exit criteria up front. When
+  finishing the `spec` stage on an item, populate 2–4 concrete, outcome-based
+  `checks` via `aw milestone checks <mid> <iid> --set ...`. Record **outcomes
+  only** (observable completion states), never implementation steps like "edit
+  controller" or "run lint".
+- **Execution → Auto-progress**: When running `aw update` (or `aw done`) on a
+  task linked to a milestone item, also check off completed exit criteria
+  (`aw milestone check <mid> <iid> <1-based-index>`) and advance stage
+  (`aw milestone stage <mid> <iid> <stage>`) when moving phases.
+
+```bash
+aw milestone list [--project <p>] [--json]
+aw milestone show <mid> [--json]
+aw milestone init --id <mid> --project <p> --title "<t>" --endgame "<e>" [--due YYYY-MM-DD]
+aw milestone sync <file-or-dash>   # upsert milestone JSON from file or stdin (`-`)
+aw milestone item add <mid> --id <iid> --title "<t>" \
+  [--stage queued|spec|build|verify|deploy|done] \
+  [--depends-on <dep-id>...] [--check "<outcome>"...]
+aw milestone checks <mid> <iid> --set "<outcome 1>" "<outcome 2>" ...
+aw milestone check <mid> <iid> <1-based-index> [--undo]
+aw milestone stage <mid> <iid> <stage>
+aw milestone link <mid> <iid> <aw-id> [--unlink]
+aw milestone wait <mid> <iid> --reason "<who / what>"
+aw milestone wait <mid> <iid> --clear
+aw milestone kick <mid> <iid> [--agent claude|codex] [--worktree] [--print] [-- <extra>...]
+aw milestone delete <mid>
+```
+
+Stages: `queued`, `spec`, `build`, `verify`, `deploy`, `done`.
 
 ## Preserve isolation
 

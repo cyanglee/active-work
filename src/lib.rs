@@ -16,6 +16,8 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+pub mod conversation;
+pub mod milestones;
 pub mod serve;
 pub mod watch;
 
@@ -143,13 +145,18 @@ pub enum Command {
         #[arg(long)]
         project: Option<String>,
         /// Seconds between heartbeats that still count as continuous work.
-        #[arg(long, default_value_t = 300)]
+        #[arg(long, default_value_t = IDLE_GAP_SECONDS)]
         gap: i64,
     },
     /// Write the day summaries the diary at /diary reads.
     Journal {
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// Manage cross-session milestones and deliverable DAGs.
+    Milestone {
+        #[command(subcommand)]
+        command: milestones::MilestoneCommand,
     },
     /// Snapshot the whole store into a git repository inside AW_HOME
     /// (initialised on first run) and push when a remote named origin
@@ -475,11 +482,18 @@ fn auto_close_note() -> String {
 /// pings that are close enough to count as continuous work. Isolated pings
 /// contribute nothing — better to undercount a blip than invent time.
 pub fn active_seconds(pings: &[i64], gap: i64) -> i64 {
+    active_spans(pings, gap).map(|(from, to)| to - from).sum()
+}
+
+/// The stretches of continuous work inside a list of pings: every pair of
+/// consecutive pings no further apart than `gap`. The one place that decides
+/// what counts as work, so the total, the per-day split and the heat map are
+/// all built from the same spans and cannot drift apart.
+fn active_spans(pings: &[i64], gap: i64) -> impl Iterator<Item = (i64, i64)> + '_ {
     pings
         .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .filter(|delta| *delta > 0 && *delta <= gap)
-        .sum()
+        .map(|pair| (pair[0], pair[1]))
+        .filter(move |(from, to)| *to > *from && *to - *from <= gap)
 }
 
 fn render_details(details: &[Detail]) -> String {
@@ -536,10 +550,766 @@ fn local_date(moment: DateTime<Utc>) -> String {
         .to_string()
 }
 
-/// The idle gap the diary merges heartbeats with. Same 5 minutes `aw time`
-/// defaults to, so a day in the diary and a month in `aw time` never disagree
-/// about how long something took.
-const DIARY_GAP_SECONDS: i64 = 300;
+/// The idle gap heartbeats merge with: 15 minutes, WakaTime's default
+/// keystroke timeout. `aw time` defaults to it, and the diary and the board use it
+/// as-is, so a day in the diary, a card on the board and a month in `aw time`
+/// never disagree about how long something took.
+pub const IDLE_GAP_SECONDS: i64 = 900;
+
+/// 可請款比對用的專案鍵：不分大小寫，`-` 與 `_` 視為同一個字元
+/// （order-hub 要對得上 order_hub），存檔時統一寫成 `-` 的拼法。
+fn billable_key(name: &str) -> String {
+    name.trim().to_lowercase().replace('_', "-")
+}
+
+/// 只留下落在 [start, end) 的心跳。`aw time --month` 與時間統計共用這一步：
+/// 先裁切再合併，跨過邊界的那一段不算，兩邊的數字才會逐秒相同。
+fn pings_in_range(mut pings: Vec<i64>, range: Option<(i64, i64)>) -> Vec<i64> {
+    if let Some((start, end)) = range {
+        pings.retain(|ping| *ping >= start && *ping < end);
+    }
+    pings
+}
+
+/// 時間統計一次最多看多少天；再長的範圍多半是打錯，而且每天都要畫一欄。
+pub const MAX_TIME_RANGE_DAYS: i64 = 400;
+
+/// 嚴格的 YYYY-MM-DD；`2026-1-5` 這種寫法不收，網址上的日期只有一種拼法。
+fn parse_day(text: &str) -> Result<chrono::NaiveDate> {
+    if text.len() != 10 {
+        bail!("日期要寫成 YYYY-MM-DD：{text:?}");
+    }
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .with_context(|| format!("日期要寫成 YYYY-MM-DD：{text:?}"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeProject {
+    pub name: String,
+    pub seconds: i64,
+    /// 這段期間有時間的任務數。
+    pub tasks: usize,
+    pub billable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeTask {
+    pub id: String,
+    pub project: String,
+    pub title: String,
+    pub seconds: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeDay {
+    pub date: String,
+    pub projects: std::collections::BTreeMap<String, i64>,
+}
+
+/// 一段日期範圍的時間統計，網頁「時間」分頁的資料來源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeReport {
+    pub from: String,
+    pub to: String,
+    pub total_seconds: i64,
+    pub billable_seconds: i64,
+    pub wall_seconds: i64,
+    pub billable: Vec<String>,
+    pub projects: Vec<TimeProject>,
+    pub tasks: Vec<TimeTask>,
+    pub days: Vec<TimeDay>,
+    /// [星期（週一 = 0）, 小時, 秒]，只列不是 0 的格子。
+    pub heat: Vec<(u32, u32, i64)>,
+    /// 每個任務每個本地日的秒數，給工時報表用；不進 /time.json。
+    #[serde(skip)]
+    pub task_days: Vec<TaskDay>,
+    /// 沒有時間戳的工作紀錄（純文字條目），依任務；報表把它們放在該任務最後一列。
+    #[serde(skip)]
+    pub task_untimed: std::collections::BTreeMap<String, Vec<String>>,
+    /// 範圍內蓋了日期、但那天這個任務沒有計時的紀錄：(日期, 內容)，依任務。
+    #[serde(skip)]
+    pub task_orphans: std::collections::BTreeMap<String, Vec<(String, String)>>,
+}
+
+/// `from`..=`to`（本地日期）的時間統計，計法與 `aw time --month` 完全相同：
+/// 每個任務各自把範圍內的心跳用 IDLE_GAP_SECONDS 合併，每個任務都完整計入，
+/// 不同任務、不同專案重疊的時段不去重（要對客戶請款）。專案時間 = 任務加總，
+/// 總計 = 專案加總。`hidden` 是側欄取消勾選的專案（不分大小寫），它們的任務
+/// 從所有數字、圖表與「實際經過時間」裡拿掉；`only_billable` 則拿掉所有沒
+/// 標可請款的專案。
+pub fn time_report(
+    store: &Store,
+    from: &str,
+    to: &str,
+    hidden: &[String],
+    only_billable: bool,
+) -> Result<TimeReport> {
+    use chrono::{Datelike, Timelike};
+    let first = parse_day(from)?;
+    let last = parse_day(to)?;
+    if first > last {
+        bail!("起始日期不能晚於結束日期");
+    }
+    let span = (last - first).num_days() + 1;
+    if span > MAX_TIME_RANGE_DAYS {
+        bail!("範圍最多 {MAX_TIME_RANGE_DAYS} 天，這次要了 {span} 天");
+    }
+    let start = local_midnight(first)?;
+    let end = local_midnight(last.succ_opt().context("range ran off the calendar")?)?;
+
+    let billable = store.billable()?;
+    let hidden: Vec<String> = hidden.iter().map(|name| name.to_lowercase()).collect();
+
+    let mut days: Vec<TimeDay> = (0..span)
+        .map(|offset| TimeDay {
+            date: (first + chrono::Days::new(offset as u64))
+                .format("%Y-%m-%d")
+                .to_string(),
+            projects: Default::default(),
+        })
+        .collect();
+    // 專案不分大小寫合併，顯示最先遇到的拼法（跟清單一樣，照 store.list() 的順序）。
+    let mut names: std::collections::HashMap<String, String> = Default::default();
+    let mut per_project: std::collections::HashMap<String, (i64, usize)> = Default::default();
+    let mut tasks: Vec<TimeTask> = Vec::new();
+    let mut heat = [[0i64; 24]; 7];
+    let mut intervals: Vec<(i64, i64)> = Vec::new();
+    let mut task_days: Vec<TaskDay> = Vec::new();
+    let mut task_untimed: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut task_orphans: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
+
+    for task in store.list()? {
+        // 可請款的專案用清單裡的拼法當名字（order_hub 與 order-hub 併成同一個），
+        // 其他專案不分大小寫合併、顯示最先遇到的拼法。
+        // 所有專案都用跟可請款一樣的鍵合併：不分大小寫，`-` 與 `_` 視為同一個字元。
+        let key = billable_key(&task.project);
+        let is_billable = billable.contains(&key);
+        let name = names
+            .entry(key.clone())
+            .or_insert_with(|| if is_billable { key.clone() } else { task.project.clone() })
+            .clone();
+        if hidden.contains(&task.project.to_lowercase())
+            || hidden.contains(&key)
+            || (only_billable && !is_billable)
+        {
+            continue;
+        }
+        let pings = pings_in_range(store.pings(&task.id)?, Some((start, end)));
+        let seconds = active_seconds(&pings, IDLE_GAP_SECONDS);
+        if seconds == 0 {
+            continue;
+        }
+        let entry = per_project.entry(key).or_default();
+        entry.0 += seconds;
+        entry.1 += 1;
+        tasks.push(TimeTask {
+            id: task.id.clone(),
+            project: name.clone(),
+            title: task.title.clone(),
+            seconds,
+        });
+
+        let mut by_day: std::collections::BTreeMap<usize, i64> = Default::default();
+        // 兩次心跳之間的一段，整段算在「第一次心跳」所在的本地日與小時：
+        // 這樣每天加起來一定等於範圍總計，不會因為跨午夜而多算或漏算。
+        for (span_start, span_end) in active_spans(&pings, IDLE_GAP_SECONDS) {
+            let delta = span_end - span_start;
+            intervals.push((span_start, span_end));
+            let Some(moment) = DateTime::from_timestamp(span_start, 0) else {
+                continue;
+            };
+            let local = moment.with_timezone(&chrono::Local);
+            let offset = (local.date_naive() - first).num_days();
+            if let Some(day) = usize::try_from(offset).ok().and_then(|i| days.get_mut(i)) {
+                *day.projects.entry(name.clone()).or_default() += delta;
+                if let Ok(index) = usize::try_from(offset) {
+                    *by_day.entry(index).or_default() += delta;
+                }
+            }
+            heat[local.weekday().num_days_from_monday() as usize][local.hour() as usize] += delta;
+        }
+        let sweep_note = format!("超過 {STALE_TASK_DAYS} 天沒有更新");
+        let untimed: Vec<String> = task
+            .details
+            .iter()
+            .filter(|detail| detail.at().is_none() && !detail.text().starts_with(&sweep_note))
+            .map(|detail| detail.text().to_owned())
+            .collect();
+        if !untimed.is_empty() {
+            task_untimed.insert(task.id.clone(), untimed);
+        }
+        let worked_dates: std::collections::HashSet<String> =
+            by_day.keys().map(|index| days[*index].date.clone()).collect();
+        let orphans: Vec<(String, String)> = task
+            .details
+            .iter()
+            .filter_map(|detail| Some((local_date(detail.at()?), detail.text())))
+            .filter(|(date, text)| {
+                date.as_str() >= from
+                    && date.as_str() <= to
+                    && !worked_dates.contains(date)
+                    && !text.starts_with(&sweep_note)
+            })
+            .map(|(date, text)| (date, text.to_owned()))
+            .collect();
+        if !orphans.is_empty() {
+            task_orphans.insert(task.id.clone(), orphans);
+        }
+        for (index, seconds) in by_day {
+            let date = days[index].date.clone();
+            let notes = task
+                .details
+                .iter()
+                .filter_map(|detail| Some((detail.at()?, detail.text())))
+                .filter(|(at, text)| local_date(*at) == date && !text.starts_with(&sweep_note))
+                .map(|(_, text)| text.to_owned())
+                .collect();
+            task_days.push(TaskDay {
+                date,
+                task_id: task.id.clone(),
+                project: name.clone(),
+                title: task.title.clone(),
+                seconds,
+                notes,
+            });
+        }
+    }
+
+    // 實際經過時間：所有任務的區間聯集，同一秒只算一次。
+    intervals.sort_unstable();
+    let mut wall_seconds = 0;
+    let mut reach: Option<(i64, i64)> = None;
+    for (a, b) in intervals {
+        reach = match reach {
+            Some((from, to)) if a <= to => Some((from, to.max(b))),
+            Some((from, to)) => {
+                wall_seconds += to - from;
+                Some((a, b))
+            }
+            None => Some((a, b)),
+        };
+    }
+    if let Some((from, to)) = reach {
+        wall_seconds += to - from;
+    }
+
+    let mut projects: Vec<TimeProject> = per_project
+        .into_iter()
+        .map(|(key, (seconds, count))| TimeProject {
+            name: names[&key].clone(),
+            seconds,
+            tasks: count,
+            billable: billable.contains(&billable_key(&key)),
+        })
+        .collect();
+    projects.sort_by(|l, r| r.seconds.cmp(&l.seconds).then_with(|| l.name.cmp(&r.name)));
+    tasks.sort_by(|l, r| r.seconds.cmp(&l.seconds).then_with(|| l.id.cmp(&r.id)));
+
+    let total_seconds = projects.iter().map(|project| project.seconds).sum();
+    let billable_seconds = projects
+        .iter()
+        .filter(|project| project.billable)
+        .map(|project| project.seconds)
+        .sum();
+    let mut cells = Vec::new();
+    for (weekday, hours) in heat.iter().enumerate() {
+        for (hour, seconds) in hours.iter().enumerate() {
+            if *seconds > 0 {
+                cells.push((weekday as u32, hour as u32, *seconds));
+            }
+        }
+    }
+    Ok(TimeReport {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        total_seconds,
+        billable_seconds,
+        wall_seconds,
+        billable,
+        projects,
+        tasks,
+        days,
+        heat: cells,
+        task_days,
+        task_untimed,
+        task_orphans,
+    })
+}
+
+/// 匯出工時報表要用的原料：一個任務在一個本地日的秒數，連同那天的備註。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDay {
+    pub date: String,
+    pub task_id: String,
+    pub project: String,
+    pub title: String,
+    pub seconds: i64,
+    /// 那天（本地日）蓋了時間戳的工作紀錄，已去掉自動結案的備註。
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkRow {
+    pub date: String,
+    pub project: String,
+    pub task_id: String,
+    pub title: String,
+    pub hours: f64,
+    pub notes: String,
+}
+
+/// 不足 0.5 小時、沒有地方可以併的工時：不進報表列，但要讓使用者看得到。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OmittedWork {
+    pub date: String,
+    pub project: String,
+    pub task_id: String,
+    pub title: String,
+    pub seconds: i64,
+}
+
+/// `/report.json`：把一段時間的任務時間換成「對客戶報工時」的列。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkReport {
+    pub from: String,
+    pub to: String,
+    pub total_seconds: i64,
+    pub wall_seconds: i64,
+    /// 整個專案不到 15 分鐘而沒進報表的秒數；total_seconds = 列的秒數 + omitted_seconds。
+    pub omitted_seconds: i64,
+    /// 可請款清單本身是空的（畫面要提示先標記專案）。
+    pub billable_empty: bool,
+    pub target_hours: f64,
+    pub rows: Vec<WorkRow>,
+    /// 沒進任何一列的工時；rows 的秒數加上這裡的秒數 == total_seconds。
+    pub omitted: Vec<OmittedWork>,
+    pub projects: Vec<String>,
+    pub filename: String,
+}
+
+/// 報表裡的一塊工時：還沒換成小時之前的 (日期, 任務)，或幾個零碎任務併成的一列。
+#[derive(Debug, Clone)]
+struct Piece {
+    date: chrono::NaiveDate,
+    /// 這一列涵蓋的任務 ID（併進來的任務也算），`titles` 與它一一對應。
+    ids: Vec<String>,
+    titles: Vec<String>,
+    /// 「工作內容」要顯示的標題：單一任務的列是它自己的標題，零碎併列是成員標題；
+    /// 之後再併進來的別的任務只進備註，不改標題。
+    headline: Vec<String>,
+    project: String,
+    seconds: i64,
+    /// 這一列自己任務的備註。
+    notes: Vec<String>,
+    /// 別的任務併進來時帶來的備註（已經帶標題）。
+    extra: Vec<String>,
+    /// 這一列是單一真正的任務時為它的 ID；併出來的零碎列是 None。
+    primary: Option<String>,
+}
+
+/// 0.5 小時為一格；不到半格的一半（15 分鐘）的零碎要併起來。
+const REPORT_UNIT_SECONDS: i64 = 1800;
+const REPORT_SMALL_PIECE_SECONDS: i64 = REPORT_UNIT_SECONDS / 2;
+/// 併出來的標題超過這麼長，就只留第一個加「等 N 項零碎工作」。
+const REPORT_TITLE_LIMIT: usize = 40;
+/// 同任務的零碎最多往前後搬這麼多天；再遠就改走「同專案同一天」的併列。
+const REPORT_MAX_DISPLACEMENT_DAYS: i64 = 3;
+
+/// 同一組裡離 `date` 最近的那一天（距離相同取較早的）。
+fn nearest_piece(pieces: &[Piece], date: chrono::NaiveDate) -> Option<usize> {
+    (0..pieces.len()).min_by_key(|&index| ((pieces[index].date - date).num_days().abs(), pieces[index].date))
+}
+
+/// 這一列的工作內容。
+fn piece_title(piece: &Piece) -> String {
+    if piece.primary.is_some() {
+        return piece.headline.first().cloned().unwrap_or_default();
+    }
+    let joined = piece.headline.join("、");
+    if piece.headline.len() > 1 && joined.chars().count() > REPORT_TITLE_LIMIT {
+        format!("{}等 {} 項零碎工作", piece.headline[0], piece.headline.len())
+    } else {
+        joined
+    }
+}
+
+/// 這一列最後顯示的備註：自己的在前，別的任務併進來的在後。
+fn piece_notes(piece: &Piece) -> Vec<String> {
+    piece.notes.iter().chain(piece.extra.iter()).cloned().collect()
+}
+
+/// 併進別的任務的列時，備註要帶上來源標題：`標題：內容`，沒有備註就只寫標題。
+fn titled_notes(piece: &Piece) -> Vec<String> {
+    if piece.primary.is_none() {
+        return piece.extra.clone();
+    }
+    let title = piece.headline.first().cloned().unwrap_or_default();
+    let mut out: Vec<String> = if piece.notes.is_empty() {
+        vec![title.clone()]
+    } else {
+        piece.notes.iter().map(|note| format!("{title}：{note}")).collect()
+    };
+    out.extend(piece.extra.iter().cloned());
+    out
+}
+
+/// 把 `other` 的秒數、任務 ID 與備註併進 `home`：秒數一定搬過去；同一個任務的備註原樣接上，
+/// 不同任務的備註帶標題，任務 ID 也記在這一列上（報表的 task_id 看得到每個併進來的任務）。
+fn absorb(home: &mut Piece, other: Piece) {
+    home.seconds += other.seconds;
+    let same_task = home.primary.is_some() && home.primary == other.primary;
+    if same_task {
+        home.notes.extend(other.notes.clone());
+        home.extra.extend(other.extra.clone());
+    } else {
+        let carried = titled_notes(&other);
+        home.extra.extend(carried);
+    }
+    for (id, title) in other.ids.iter().zip(other.titles.iter()) {
+        if !home.ids.contains(id) {
+            home.ids.push(id.clone());
+            home.titles.push(title.clone());
+        }
+    }
+}
+
+/// 一個專案的分配（每個專案各自分配，所以一個專案的時間不會落到別的專案的列上）：
+/// 1. 同任務裡不到 15 分鐘的零碎，若離該任務某個 15 分鐘以上的日子在 ±3 天內，
+///    就併進最近的那天（同距離取較早）；更遠的不搬，留給下一步。
+/// 2. 仍不到 15 分鐘的 (日期, 任務)，同一天的併成一列：標題用「、」接，備註帶標題。
+/// 3. 併出來還是不到 15 分鐘的，併進同專案最近日期的列（同距離取較早）；
+///    專案加起來 >= 15 分鐘卻沒有任何一列夠大，就全併進秒數最多的那天。
+///    只有整個專案加起來都不到 15 分鐘，才整個放進 omitted。
+/// 4. 專案目標格數 = 專案秒數 / 1800 四捨五入（.25 小時進位），用最大餘數法分格
+///    （同餘數：秒數多的、日期早的先）；仍是 0 格的列先併進同任務最近日期的列，
+///    再找同專案的列：日期最近的優先，日期同距離取格數多的，再取較早的。
+fn allocate_project(pieces: Vec<Piece>) -> (i64, Vec<(Piece, i64)>, Vec<Piece>) {
+    let total: i64 = pieces.iter().map(|piece| piece.seconds).sum();
+
+    // 1. 同任務的零碎：只搬 ±3 天內。
+    let mut by_task: std::collections::BTreeMap<String, Vec<Piece>> = Default::default();
+    for piece in pieces {
+        by_task.entry(piece.ids.join(",")).or_default().push(piece);
+    }
+    let mut merged: Vec<Piece> = Vec::new();
+    for (_, task_pieces) in by_task {
+        let (mut bigs, smalls): (Vec<Piece>, Vec<Piece>) = task_pieces
+            .into_iter()
+            .partition(|piece| piece.seconds >= REPORT_SMALL_PIECE_SECONDS);
+        let mut stay: Vec<Piece> = Vec::new();
+        for small in smalls {
+            let near = nearest_piece(&bigs, small.date)
+                .filter(|&index| (bigs[index].date - small.date).num_days().abs() <= REPORT_MAX_DISPLACEMENT_DAYS);
+            match near {
+                Some(index) => absorb(&mut bigs[index], small),
+                None => stay.push(small),
+            }
+        }
+        merged.extend(bigs);
+        merged.extend(stay);
+    }
+
+    // 2. 同一天的零碎併成一列。
+    let (mut rows_pre, smalls): (Vec<Piece>, Vec<Piece>) = merged
+        .iter()
+        .cloned()
+        .partition(|piece| piece.seconds >= REPORT_SMALL_PIECE_SECONDS);
+    if rows_pre.is_empty() && total < REPORT_SMALL_PIECE_SECONDS {
+        // 整個專案不到 15 分鐘：不進報表（秒數也不計進目標）。
+        let mut omitted = merged;
+        omitted.sort_by(|l, r| l.date.cmp(&r.date).then_with(|| l.ids.cmp(&r.ids)));
+        return (0, Vec::new(), omitted);
+    }
+    let mut by_date: std::collections::BTreeMap<chrono::NaiveDate, Vec<Piece>> = Default::default();
+    for small in smalls {
+        by_date.entry(small.date).or_default().push(small);
+    }
+    let mut leftovers: Vec<Piece> = Vec::new();
+    for (date, mut group) in by_date {
+        let combined = if group.len() == 1 {
+            group.remove(0)
+        } else {
+            group.sort_by(|l, r| l.ids.cmp(&r.ids));
+            Piece {
+                date,
+                ids: group.iter().flat_map(|p| p.ids.clone()).collect(),
+                titles: group.iter().flat_map(|p| p.titles.clone()).collect(),
+                headline: group.iter().flat_map(|p| p.headline.clone()).collect(),
+                project: group[0].project.clone(),
+                seconds: group.iter().map(|p| p.seconds).sum(),
+                notes: Vec::new(),
+                extra: group.iter().flat_map(titled_notes).collect(),
+                primary: None,
+            }
+        };
+        if combined.seconds >= REPORT_SMALL_PIECE_SECONDS {
+            rows_pre.push(combined);
+        } else {
+            leftovers.push(combined);
+        }
+    }
+    // 3. 還是不到 15 分鐘：併進同專案最近日期的列。
+    if rows_pre.is_empty() {
+        leftovers.sort_by(|l, r| r.seconds.cmp(&l.seconds).then(l.date.cmp(&r.date)));
+        let mut head = leftovers.remove(0);
+        for piece in leftovers.drain(..) {
+            absorb(&mut head, piece);
+        }
+        rows_pre.push(head);
+    } else {
+        for small in leftovers {
+            let target = nearest_piece(&rows_pre, small.date).expect("rows_pre is not empty");
+            absorb(&mut rows_pre[target], small);
+        }
+    }
+
+    // 4. 最大餘數法。
+    let kept: i64 = rows_pre.iter().map(|piece| piece.seconds).sum();
+    let target_units = (kept + REPORT_UNIT_SECONDS / 2) / REPORT_UNIT_SECONDS;
+    let mut units: Vec<i64> = rows_pre.iter().map(|p| p.seconds / REPORT_UNIT_SECONDS).collect();
+    let mut leftover = target_units - units.iter().sum::<i64>();
+    let mut order: Vec<usize> = (0..rows_pre.len()).collect();
+    order.sort_by(|&l, &r| {
+        (rows_pre[r].seconds % REPORT_UNIT_SECONDS)
+            .cmp(&(rows_pre[l].seconds % REPORT_UNIT_SECONDS))
+            .then(rows_pre[r].seconds.cmp(&rows_pre[l].seconds))
+            .then(rows_pre[l].date.cmp(&rows_pre[r].date))
+    });
+    for index in order {
+        if leftover <= 0 {
+            break;
+        }
+        units[index] += 1;
+        leftover -= 1;
+    }
+    let mut rows: Vec<(Piece, i64)> = rows_pre.into_iter().zip(units).collect();
+    let zero_indexes: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].1 == 0).collect();
+    for zero in &zero_indexes {
+        let piece = rows[*zero].0.clone();
+        let home = (0..rows.len())
+            .filter(|&i| rows[i].1 > 0)
+            .min_by_key(|&i| {
+                let same_task = rows[i].0.primary.is_some() && rows[i].0.primary == piece.primary;
+                (
+                    u8::from(!same_task),
+                    (rows[i].0.date - piece.date).num_days().abs(),
+                    -rows[i].1,
+                    rows[i].0.date,
+                )
+            })
+            .expect("a project with 15+ minutes has at least one half hour");
+        absorb(&mut rows[home].0, piece);
+    }
+    rows.retain(|(_, units)| *units > 0);
+    (target_units, rows, Vec::new())
+}
+
+/// 把 (日期, 任務) 的秒數分配成 0.5 小時的整數格，每個專案各自分配（見
+/// `allocate_project`）；總目標格數 = 各專案目標加總，沒進報表的專案秒數不計入。
+/// 回傳：總目標格數、依日期／專案／格數排好的列、整個專案不到 15 分鐘而沒進報表的零碎。
+fn allocate_report_rows(pieces: Vec<Piece>) -> (i64, Vec<(Piece, i64)>, Vec<Piece>) {
+    let mut by_project: std::collections::BTreeMap<String, Vec<Piece>> = Default::default();
+    for piece in pieces {
+        by_project.entry(piece.project.clone()).or_default().push(piece);
+    }
+    let mut target_units = 0;
+    let mut rows: Vec<(Piece, i64)> = Vec::new();
+    let mut omitted: Vec<Piece> = Vec::new();
+    for (_, project_pieces) in by_project {
+        let (units, project_rows, project_omitted) = allocate_project(project_pieces);
+        target_units += units;
+        rows.extend(project_rows);
+        omitted.extend(project_omitted);
+    }
+    rows.sort_by(|(l, lu), (r, ru)| {
+        l.date
+            .cmp(&r.date)
+            .then_with(|| l.project.cmp(&r.project))
+            .then(ru.cmp(lu))
+            .then_with(|| l.ids.cmp(&r.ids))
+    });
+    omitted.sort_by(|l, r| l.date.cmp(&r.date).then_with(|| l.ids.cmp(&r.ids)));
+    (target_units, rows, omitted)
+}
+
+/// 檔名裡的專案段：只留 [a-z0-9-]。
+fn filename_slug(name: &str) -> String {
+    let mapped: String = name
+        .to_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect();
+    let slug = mapped.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+    if slug.is_empty() { "project".to_owned() } else { slug }
+}
+
+/// `<專案>-work-hours-<期間>.tsv`；多個可請款專案是 `billable-…`，
+/// 期間是剛好一整個日曆月就寫 `YYYY-MM`，否則 `<from>_<to>`。
+fn report_filename(from: &str, to: &str, projects: &[String]) -> String {
+    let period = match (parse_day(from), parse_day(to)) {
+        (Ok(first), Ok(last)) => {
+            use chrono::Datelike;
+            let month_end = chrono::NaiveDate::from_ymd_opt(first.year(), first.month() + 1, 1)
+                .or_else(|| chrono::NaiveDate::from_ymd_opt(first.year() + 1, 1, 1))
+                .and_then(|next| next.pred_opt());
+            if first.day() == 1 && Some(last) == month_end {
+                first.format("%Y-%m").to_string()
+            } else {
+                format!("{from}_{to}")
+            }
+        }
+        _ => format!("{from}_{to}"),
+    };
+    let who = match projects {
+        [only] => filename_slug(only),
+        _ => "billable".to_owned(),
+    };
+    format!("{who}-work-hours-{period}.tsv")
+}
+
+/// 欄位裡的 Tab 與換行換成空白，TSV 才不會多出欄或列。
+fn tsv_field(text: &str) -> String {
+    text.chars()
+        .map(|ch| if matches!(ch, '\t' | '\n' | '\r') { ' ' } else { ch })
+        .collect()
+}
+
+/// 對客戶的工時報表。來源與 `time_report` 相同（同樣的範圍與篩選），
+/// 一列 = (本地日, 任務)，時數是 0.5 的倍數、加總等於目標總時數。
+pub fn work_report(
+    store: &Store,
+    from: &str,
+    to: &str,
+    hidden: &[String],
+) -> Result<WorkReport> {
+    // 工時報表只會有可請款專案：不管畫面上的篩選怎麼設，這裡永遠只算它們。
+    let report = time_report(store, from, to, hidden, true)?;
+    let pieces: Vec<Piece> = report
+        .task_days
+        .iter()
+        .filter(|day| day.seconds > 0)
+        .map(|day| Piece {
+            date: parse_day(&day.date).expect("report days are valid dates"),
+            ids: vec![day.task_id.clone()],
+            titles: vec![day.title.clone()],
+            headline: vec![day.title.clone()],
+            project: day.project.clone(),
+            seconds: day.seconds,
+            notes: day.notes.clone(),
+            extra: Vec::new(),
+            primary: Some(day.task_id.clone()),
+        })
+        .collect();
+    let (target_units, mut allocated, omitted) = allocate_report_rows(pieces);
+    // 把一則備註接到某一列：那一列自己的任務直接接，併進來的任務帶標題。
+    fn attach(row: &mut Piece, task_id: &str, note: String) {
+        if row.primary.as_deref() == Some(task_id) {
+            row.notes.push(note);
+        } else {
+            let title = row
+                .ids
+                .iter()
+                .position(|id| id == task_id)
+                .map(|index| row.titles[index].clone())
+                .unwrap_or_default();
+            row.extra.push(format!("{title}：{note}"));
+        }
+    }
+    // 沒有時間戳的紀錄放在該任務最後一列（日期最晚的那天）。
+    for (task_id, notes) in &report.task_untimed {
+        if let Some((last, _)) = allocated
+            .iter_mut()
+            .filter(|(piece, _)| piece.ids.contains(task_id))
+            .max_by_key(|(piece, _)| piece.date)
+        {
+            for note in notes {
+                attach(last, task_id, note.clone());
+            }
+        }
+    }
+    // 蓋了日期、但那天這個任務沒有計時的紀錄：放到該任務日期最近的列（同距離取較早）。
+    for (task_id, notes) in &report.task_orphans {
+        for (date, text) in notes {
+            let Ok(date) = parse_day(date) else { continue };
+            let nearest = allocated
+                .iter_mut()
+                .filter(|(piece, _)| piece.ids.contains(task_id))
+                .min_by_key(|(piece, _)| ((piece.date - date).num_days().abs(), piece.date));
+            if let Some((row, _)) = nearest {
+                attach(row, task_id, text.clone());
+            }
+        }
+    }
+    let rows: Vec<WorkRow> = allocated
+        .into_iter()
+        .map(|(piece, units)| WorkRow {
+            date: piece.date.format("%Y-%m-%d").to_string(),
+            task_id: piece.ids.join(","),
+            title: piece_title(&piece),
+            hours: units as f64 / 2.0,
+            notes: {
+                // 同一列裡一模一樣的條目只留一條。
+                let mut seen = std::collections::HashSet::new();
+                piece_notes(&piece)
+                    .iter()
+                    .filter(|note| seen.insert(note.to_string()))
+                    .map(|note| format!("・{}", tsv_field(note)))
+                    .collect()
+            },
+            project: piece.project,
+        })
+        .collect();
+    let omitted: Vec<OmittedWork> = omitted
+        .into_iter()
+        .map(|piece| OmittedWork {
+            date: piece.date.format("%Y-%m-%d").to_string(),
+            task_id: piece.ids.join(","),
+            title: piece_title(&piece),
+            project: piece.project,
+            seconds: piece.seconds,
+        })
+        .collect();
+    let omitted_seconds: i64 = omitted.iter().map(|item| item.seconds).sum();
+    let mut projects: Vec<String> = rows.iter().map(|row| row.project.clone()).collect();
+    projects.sort();
+    projects.dedup();
+    let filename = report_filename(from, to, &projects);
+    Ok(WorkReport {
+        from: report.from,
+        to: report.to,
+        total_seconds: report.total_seconds,
+        wall_seconds: report.wall_seconds,
+        omitted_seconds,
+        billable_empty: report.billable.is_empty(),
+        target_hours: target_units as f64 / 2.0,
+        rows,
+        omitted,
+        projects,
+        filename,
+    })
+}
+
+/// 6 欄 TSV：完成日期、工作內容、時數、系統、狀態、備註。沒有表頭、沒有合計列。
+/// 超過一個專案時，工作內容前面加 `[專案] `。
+pub fn work_report_tsv(report: &WorkReport) -> String {
+    let prefixed = report.projects.len() > 1;
+    let mut out = String::new();
+    for row in &report.rows {
+        let title = if prefixed {
+            format!("[{}] {}", row.project, row.title)
+        } else {
+            row.title.clone()
+        };
+        out.push_str(&format!(
+            "{}\t{}\t{:.1}\t\t\t{}\n",
+            row.date,
+            tsv_field(&title),
+            row.hours,
+            tsv_field(&row.notes)
+        ));
+    }
+    out
+}
 
 /// How many outcomes a day's headline is allowed to name before it stops being
 /// a headline and turns into the list underneath it.
@@ -660,7 +1430,7 @@ pub fn journal_month(store: &Store, month: &str) -> Result<Vec<JournalDay>> {
                 agent: candidate.task.agent.clone(),
                 done_today: candidate.task.state == State::Done
                     && local_date(candidate.task.updated_at) == key,
-                seconds: active_seconds(&pings, DIARY_GAP_SECONDS),
+                seconds: active_seconds(&pings, IDLE_GAP_SECONDS),
                 items,
             });
         }
@@ -1233,8 +2003,27 @@ fn backup_store_with(store: &Store, summarizer: &Summarizer) -> Result<String> {
         fs::write(
             root.join(".gitignore"),
             ".lock\n.stop-reminder-stamp\nbackup.log\n\
-             !tasks/*.json\n!heartbeats/*.log\n!journal/*.json\n",
+             !tasks/*.json\n!heartbeats/*.log\n!journal/*.json\n!billable.json\n!milestones/*.json\n",
         )?;
+    }
+    // A store backed up before newer tracked files existed has a .gitignore
+    // without their lines; add each once and leave the rest of the file alone.
+    let ignore = root.join(".gitignore");
+    if let Ok(mut existing) = fs::read_to_string(&ignore) {
+        let mut changed = false;
+        for entry in ["!billable.json", "!milestones/*.json"] {
+            if !existing.lines().any(|line| line.trim() == entry) {
+                if !existing.ends_with('\n') && !existing.is_empty() {
+                    existing.push('\n');
+                }
+                existing.push_str(entry);
+                existing.push('\n');
+                changed = true;
+            }
+        }
+        if changed {
+            fs::write(&ignore, existing)?;
+        }
     }
     // Before the change detection on purpose: sweeping stale tasks is itself a
     // change worth committing, even on a day when nothing else moved.
@@ -1531,7 +2320,7 @@ impl Store {
         Ok(())
     }
 
-    fn with_exclusive_lock<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn with_exclusive_lock<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("could not create {}", self.root.display()))?;
         let lock = OpenOptions::new()
@@ -1596,7 +2385,9 @@ impl Store {
             .append(true)
             .open(&path)
             .with_context(|| format!("could not open {}", path.display()))?;
-        writeln!(file, "{now}")?;
+        // One write of the whole line: with O_APPEND the kernel places it
+        // atomically, so two writers can never glue their timestamps together.
+        file.write_all(format!("{now}\n").as_bytes())?;
         Ok(true)
     }
 
@@ -1608,10 +2399,7 @@ impl Store {
         }
         let contents = fs::read_to_string(&path)
             .with_context(|| format!("could not read {}", path.display()))?;
-        Ok(contents
-            .lines()
-            .filter_map(|line| line.trim().parse::<i64>().ok())
-            .collect())
+        Ok(contents.lines().flat_map(parse_ping_line).collect())
     }
 
     /// Reuse the spelling of an existing project whose name matches
@@ -1720,6 +2508,57 @@ impl Store {
         self.root.join("runs")
     }
 
+    fn billable_path(&self) -> PathBuf {
+        self.root.join("billable.json")
+    }
+
+    /// 要向客戶請款的專案：小寫、排序、不重複。檔案不存在 = 空清單；檔案壞掉
+    /// 要報錯，不能當成空的——下一次寫入會把使用者的設定蓋掉。
+    pub fn billable(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct BillableFile {
+            #[serde(default)]
+            projects: Vec<String>,
+        }
+        let path = self.billable_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let file = File::open(&path).with_context(|| format!("could not read {}", path.display()))?;
+        let parsed: BillableFile = serde_json::from_reader(BufReader::new(file))
+            .with_context(|| format!("could not read {}", path.display()))?;
+        let mut projects: Vec<String> = parsed
+            .projects
+            .iter()
+            .map(|name| billable_key(name))
+            .filter(|name| !name.is_empty())
+            .collect();
+        projects.sort();
+        projects.dedup();
+        Ok(projects)
+    }
+
+    /// 開關一個專案的可請款標記（不分大小寫），回傳新的清單。
+    pub fn set_billable(&self, project: &str, on: bool) -> Result<Vec<String>> {
+        let key = billable_key(project);
+        if key.is_empty() {
+            bail!("project cannot be empty");
+        }
+        self.with_exclusive_lock(|| {
+            let mut projects = self.billable()?;
+            projects.retain(|name| *name != key);
+            if on {
+                projects.push(key.clone());
+                projects.sort();
+            }
+            let mut body = serde_json::to_vec_pretty(&serde_json::json!({ "projects": projects }))
+                .context("could not serialize billable.json")?;
+            body.push(b'\n');
+            write_atomic(&self.billable_path(), &body)?;
+            Ok(projects)
+        })
+    }
+
     fn journal_dir(&self) -> PathBuf {
         self.root.join("journal")
     }
@@ -1744,6 +2583,25 @@ impl Store {
         body.push(b'\n');
         write_atomic(&path, &body)
     }
+}
+
+/// One heartbeat line. Older concurrent writers sometimes glued two timestamps
+/// together ("17000000001700000030"); a run of digits whose length is a
+/// multiple of 10 and longer than 10 is split back into 10-digit timestamps.
+/// Anything else that is not a number is skipped, as before.
+fn parse_ping_line(line: &str) -> Vec<i64> {
+    let line = line.trim();
+    if line.len() > 10
+        && line.len().is_multiple_of(10)
+        && line.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return line
+            .as_bytes()
+            .chunks(10)
+            .filter_map(|chunk| std::str::from_utf8(chunk).ok()?.parse().ok())
+            .collect();
+    }
+    line.parse::<i64>().ok().into_iter().collect()
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
@@ -1952,6 +2810,15 @@ impl KickResult {
 /// Launch an agent on a task and move it to working. Shared by `aw kick` and
 /// `POST /kick`; the caller decides how to render the result.
 pub fn kick(store: &Store, id: &str, options: KickOptions) -> Result<KickResult> {
+    kick_with_prompt(store, id, options, None)
+}
+
+pub(crate) fn kick_with_prompt(
+    store: &Store,
+    id: &str,
+    options: KickOptions,
+    extra_prompt: Option<&str>,
+) -> Result<KickResult> {
     if options.worktree && options.agent == KickAgent::Codex {
         bail!("codex has no worktree flag; create the worktree first and use --dir");
     }
@@ -1986,7 +2853,10 @@ pub fn kick(store: &Store, id: &str, options: KickOptions) -> Result<KickResult>
         }
     }
 
-    let prompt = kickoff_prompt(&task);
+    let mut prompt = kickoff_prompt(&task);
+    if let Some(extra) = extra_prompt {
+        prompt.push_str(extra);
+    }
     match options.agent {
         KickAgent::Claude => kick_claude(store, task, prompt, options),
         KickAgent::Codex => kick_codex(store, task, prompt, options),
@@ -2540,10 +3410,7 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
         } => {
             let range = month.as_deref().map(month_range_local).transpose()?;
             let task_seconds = |task: &Task| -> Result<i64> {
-                let mut pings = store.pings(&task.id)?;
-                if let Some((start, end)) = range {
-                    pings.retain(|ping| *ping >= start && *ping < end);
-                }
+                let pings = pings_in_range(store.pings(&task.id)?, range);
                 Ok(active_seconds(&pings, gap))
             };
             let mut scope = month.map(|m| format!(" · {m}")).unwrap_or_default();
@@ -2685,6 +3552,9 @@ pub fn execute(command: Option<Command>, store: &Store, current_dir: &Path) -> R
                 task.directory.display(),
                 argv.join(" ")
             ))
+        }
+        Command::Milestone { command } => {
+            milestones::execute_milestone(command, store, current_dir)
         }
         Command::Done {
             id,
@@ -2896,7 +3766,7 @@ fn validate_day(date: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_task_id(id: &str) -> Result<()> {
+pub(crate) fn validate_task_id(id: &str) -> Result<()> {
     let valid = !id.is_empty()
         && !id.starts_with('.')
         && id
@@ -3058,6 +3928,73 @@ mod tests {
         // an isolated ping contributes nothing
         assert_eq!(active_seconds(&[42], 300), 0);
         assert_eq!(active_seconds(&[], 300), 0);
+    }
+
+    #[test]
+    fn glued_heartbeat_lines_are_split_back_into_timestamps() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        fs::create_dir_all(directory.path().join("heartbeats")).unwrap();
+        fs::write(
+            directory.path().join("heartbeats/AW-0001.log"),
+            "1700000000\n17000000301700000060\n\njunk\n1700000090\n170000009\n",
+        )
+        .unwrap();
+
+        // Two timestamps on one line are two pings; a line that is neither a
+        // number nor a whole number of 10-digit stamps is still ignored.
+        assert_eq!(
+            store.pings("AW-0001").unwrap(),
+            vec![1700000000, 1700000030, 1700000060, 1700000090, 170000009]
+        );
+        assert_eq!(parse_ping_line("170000000017000000301700000060").len(), 3);
+        // 11 digits is not a multiple of 10: one ordinary (large) number.
+        assert_eq!(parse_ping_line("17000000001"), vec![17_000_000_001]);
+        assert!(parse_ping_line("17000000x0").is_empty());
+    }
+
+    #[test]
+    fn record_ping_appends_one_full_line_per_ping() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        store.record_ping("AW-0001", 1_700_000_000).unwrap();
+        store.record_ping("AW-0001", 1_700_000_100).unwrap();
+        let raw = fs::read_to_string(directory.path().join("heartbeats/AW-0001.log")).unwrap();
+        assert_eq!(raw, "1700000000\n1700000100\n");
+    }
+
+    #[test]
+    fn backup_adds_the_billable_line_to_an_older_gitignore_once() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        let stubs = tempdir().unwrap();
+        let summarizer = answering_summarizer(
+            stubs.path(),
+            r#"{"headline":"做了一些事","mark":"做了","projects":[{"project":"demo","bullets":["做了一些事"]}]}"#,
+        );
+        store.record_ping("AW-0001", 1000).unwrap();
+        backup_store_with(&store, &summarizer).unwrap();
+        // The store as an older `aw` left it: no billable line, no final newline.
+        let ignore = directory.path().join(".gitignore");
+        fs::write(&ignore, ".lock\nbackup.log\n!tasks/*.json").unwrap();
+
+        backup_store_with(&store, &summarizer).unwrap();
+        backup_store_with(&store, &summarizer).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&ignore).unwrap(),
+            ".lock\nbackup.log\n!tasks/*.json\n!billable.json\n!milestones/*.json\n"
+        );
+    }
+
+    #[test]
+    fn billable_names_match_ignoring_case_dashes_and_underscores() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path());
+        assert_eq!(store.set_billable("Order_Hub", true).unwrap(), vec!["order-hub"]);
+        assert_eq!(store.set_billable("order-hub", true).unwrap(), vec!["order-hub"]);
+        assert_eq!(billable_key("order_hub"), billable_key("ORDER-HUB"));
+        assert!(store.set_billable("ORDER_HUB", false).unwrap().is_empty());
     }
 
     #[test]

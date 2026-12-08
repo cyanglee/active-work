@@ -3,257 +3,210 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>aw board</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🗂️</text></svg>">
+<title>清單 — aw</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%230E7C7B%22/><text x=%2250%22 y=%2268%22 font-size=%2252%22 font-weight=%22700%22 font-family=%22sans-serif%22 text-anchor=%22middle%22 fill=%22white%22>aw</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&family=Noto+Serif+TC:wght@400;500;700&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/aw.css">
 <style>
-  :root {
-    color-scheme: light dark;
-    --bg:#faf8f3; --card:#fffefa; --text:#211d16; --muted:#847c6e; --border:#e7e1d3;
-    --backlog:#5c6d8c;
-    --working:#237a4b; --waiting:#b3610a; --review:#7440d6; --done:#a49c8c;
-    --accent:#1c4fd8; --error:#c22a1e; --accent-soft:#eef3ff;
-    --display:"Source Serif 4","Noto Serif TC","Songti TC",serif;
-    --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,monospace;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg:#14130f; --card:#1d1b16; --text:#ece7db; --muted:#948c7c; --border:#322e25;
-      --backlog:#97a8c8;
-      --working:#4cc07f; --waiting:#e59b3c; --review:#a98af0; --done:#6f695d;
-      --accent:#7ea2ff; --error:#f0705f; --accent-soft:#1d2740;
-    }
-  }
-  * { box-sizing:border-box; margin:0; }
-  body {
-    background:var(--bg); color:var(--text); padding:30px 30px 52px; max-width:1680px; margin:0 auto;
-    font-family:"Source Serif 4","Noto Serif TC","Songti TC",serif;
-  }
-  /* faint paper grain */
-  body::before {
-    content:""; position:fixed; inset:0; pointer-events:none; opacity:.5; z-index:0;
-    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.02 0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
-  }
-  header, main { position:relative; z-index:1; }
+  /* 共用的 token、側欄與元件在 /aw.css；這裡只放清單與看板自己的版面。 */
 
-  header { display:flex; align-items:baseline; gap:18px; flex-wrap:wrap; margin-bottom:8px; }
-  h1 { font-family:var(--display); font-weight:800; font-size:28px; letter-spacing:-.02em; }
-  .hb { display:flex; align-items:center; gap:9px; font-size:14px; color:var(--muted); font-family:var(--mono); }
-  .hb .dot { width:9px; height:9px; border-radius:50%; background:var(--working); }
-  .hb .dot.beat { animation:beat 1s ease-out; }
-  .hb.err .dot { background:var(--error); animation:none; }
-  @keyframes beat { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--working) 60%, transparent); }
-                    100% { box-shadow:0 0 0 10px transparent; } }
-  .toggle { margin-left:auto; font-size:14px; color:var(--muted); display:flex; gap:7px; align-items:center; cursor:pointer; user-select:none; }
-  .rule { border-bottom:2px solid var(--text); opacity:.85; margin-bottom:24px; }
+  /* ---- 清單：每個專案一個區塊，標題列 + 一張張任務卡 ---- */
+  /* 寬螢幕讓專案區塊排成多欄（每欄至少 760px），一個專案不會被拆開 */
+  .plist { columns:760px; column-gap:28px; }
+  .psec { break-inside:avoid; margin-bottom:36px; }
+  .psec-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; margin-bottom:14px; }
+  .psec-head .proj.lg { font-size:20px; font-weight:600; line-height:1.45; }
+  .psec-head .pcount { font-size:13.5px; color:var(--muted); }
+  .psec-head .pstates { margin-left:auto; display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13.5px; }
+  .rows { display:grid; gap:14px; }
 
-  .project { margin-bottom:38px; }
-  .project-head { display:flex; align-items:baseline; gap:12px; margin-bottom:16px;
-                  border-bottom:2px solid var(--phue-line); padding-bottom:8px; }
-  .project-head .swatch { width:13px; height:13px; border-radius:4px; background:var(--phue-line);
-                          align-self:center; flex:none; }
-  .project-head .pname { font-family:var(--display); font-size:23px; font-weight:700; }
-  .project-head .pcount { font-family:var(--mono); font-size:13px; color:var(--muted); }
-  .project-head .pstates { margin-left:auto; display:flex; gap:16px; }
-  .project-head .pstate { display:flex; align-items:center; gap:6px; font-family:var(--mono);
-                          font-size:12px; color:var(--muted); }
-  .project-head .pstate .sdot { width:8px; height:8px; }
-
-  .sdot { width:10px; height:10px; border-radius:50%; flex:none; }
-  .sdot.working { background:var(--working); } .sdot.waiting { background:var(--waiting); }
-  .sdot.review { background:var(--review); }  .sdot.done { background:var(--done); }
-  .state-label { font-family:var(--mono); font-size:12px; font-weight:600; letter-spacing:.12em;
-                 text-transform:uppercase; }
-  .state-label.working { color:var(--working); } .state-label.waiting { color:var(--waiting); }
-  .state-label.review { color:var(--review); }   .state-label.done { color:var(--done); }
-
-  /* Tasks stack vertically inside a project: full-width rows on one
-     continuous project-colored rail, separated by hairlines. */
-  .rows { border-left:4px solid var(--phue-line); }
-  .row { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:8px 28px;
-         padding:16px 6px 15px 18px; border-bottom:1px solid var(--border); }
-  .row:last-child { border-bottom:none; }
-  .row.enter { animation:rise .35s ease-out backwards; }
+  /* .rcard 是卡片外框也是 container；裡面的 .row 依卡片寬度換版 */
+  .rcard { container-type:inline-size; padding:22px 26px; background:var(--bg);
+           border:1px solid var(--line); border-radius:8px; }
+  .row { display:grid; grid-template-columns:minmax(0,1fr); gap:14px 40px; }
+  .rcard.enter { animation:rise .35s ease-out backwards; }
   @keyframes rise { from { opacity:0; transform:translateY(6px); } }
-  .row.done { opacity:.55; }
-  .row .head { grid-column:1; display:flex; align-items:baseline; gap:11px; }
-  .row .title { font-family:var(--display); font-size:19px; font-weight:700; line-height:1.35; }
-  .id { font-family:var(--mono); font-size:13px; color:var(--muted); }
-  .via { font-family:var(--mono); font-size:11.5px; font-weight:600; letter-spacing:.06em;
-         color:var(--muted); border:1px solid var(--border); border-radius:5px; padding:1px 7px; }
-  .row .state-tag { display:flex; align-items:center; gap:6px; position:relative; top:1px; }
+  .rcard.done { opacity:.6; }
+  .rmain { display:flex; flex-direction:column; gap:14px; min-width:0; }
+  .row .head { display:flex; align-items:baseline; gap:12px; }
+  .row .title { font-size:18px; font-weight:600; line-height:1.45; overflow-wrap:anywhere; }
+  .row .head .state { margin-left:auto; flex:none; font-size:14px; }
+  .row .sub { display:flex; align-items:baseline; gap:16px; margin-top:-8px; }
+  .row .sub .muted { font-size:13px; }
 
-  /* Labeled 下一步 / 進度 rows sharing an aligned tag column */
-  .flow { grid-column:1; display:grid; grid-template-columns:58px 1fr; gap:7px 12px; }
-  .flow .tag { font-size:12.5px; font-weight:700; text-align:right; padding-top:6px;
-               letter-spacing:.08em; }
-  .flow .tag.ask { color:var(--waiting); }
-  .flow .tag.next { color:var(--accent); }
-  .flow .tag.now { color:var(--muted); }
-  .flow .text.ask { background:color-mix(in srgb, var(--waiting) 9%, var(--card));
-                    border:1px solid color-mix(in srgb, var(--waiting) 40%, transparent);
-                    border-radius:8px; padding:6px 13px;
-                    font-size:15.5px; font-weight:600; line-height:1.55; }
-  .flow .text.next { background:var(--accent-soft); border-radius:8px; padding:6px 13px;
-                     font-size:15.5px; font-weight:600; line-height:1.55; }
-  .flow .text.now { font-size:14px; color:var(--muted); line-height:1.65; padding:4px 2px 0; }
-  .flow .text.empty { color:var(--muted); font-style:italic; font-weight:400; }
-  .flow .tag.did { color:var(--muted); }
-  .flow ul.did { margin:0; padding:2px 0 0 18px; font-size:13.5px; color:var(--muted); line-height:1.6; }
-  .flow ul.did li { margin:0; }
+  /* 哪個對話、哪個工具：一個安靜的小標籤，讀起來是 metadata，不是卡片內文。看板卡與清單卡共用。
+     工具一定有文字，不只靠顏色；名字太長就在標籤裡截斷，完整名字在 tooltip。 */
+  .conv { display:inline-flex; align-items:center; gap:6px; max-width:100%; min-width:0; box-sizing:border-box;
+          background:#F1F1EE; border:1px solid #E6E6E2; border-radius:6px; padding:2px 8px 2px 4px;
+          font-size:12.5px; line-height:1.6; letter-spacing:0; color:var(--muted); }
+  .conv .tool { flex:none; font-size:11.5px; font-weight:500; line-height:1.55; padding:0 6px; border-radius:4px;
+                letter-spacing:0; color:var(--soft); background:var(--side); border:1px solid var(--line); }
+  .conv .tool.t-claude { color:#0A5C5B; background:#E3F1F0; border-color:#BFDEDC; }
+  .conv .tool.t-codex { color:#FFFFFF; background:#2B2F36; border-color:#2B2F36; }
+  .conv .tool.t-agy { color:#5B3FA8; background:#EFEAFB; border-color:#D9CDF5; }
+  .conv .nm { display:flex; align-items:center; gap:6px; min-width:0; }
+  .conv .ico { flex:none; width:12px; height:12px; }
+  .conv .cname { min-width:0; font-size:12.5px; font-weight:400; color:var(--muted);
+                 overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .conv .cid { flex:none; font:400 11.5px/1.6 var(--code); color:#8A8F98; letter-spacing:0; }
+  .conv .more { flex:none; font-size:11.5px; color:var(--muted); }
+  .row .sub .conv { flex:0 1 auto; }
+  /* 看板：標籤獨占標題下面，窄欄放不下「工具 + 名字 + id」，所以工具、id 在第一行，
+     名字（圖示 + 截斷的名字）在標籤裡的第二行，才讀得到名字 */
+  .kcard .kconv { display:flex; min-width:0; }
+  .kcard .conv { flex-wrap:wrap; }
+  .kcard .conv .tool { order:1; } .kcard .conv .cid { order:2; } .kcard .conv .more { order:3; }
+  .kcard .conv .nm { order:4; flex:1 1 100%; }
+  /* 內文：左欄標籤 64px（跟第一行文字對齊），右欄內容最寬 52em */
+  .row .flow { display:grid; grid-template-columns:64px minmax(0,52em); gap:14px 14px; align-items:start; }
+  .row .flow .tag { font-size:13px; line-height:1.8; padding-top:1px; color:var(--muted); text-align:right; }
+  .row .flow .cont { min-width:0; overflow-wrap:anywhere; }
+  .row .ask { background:var(--ask-bg); color:var(--ask-ink); border-radius:6px; padding:10px 14px;
+              font-size:15.5px; line-height:1.7; }
+  .row .nextline { font-size:16px; font-weight:500; color:var(--ink); }
+  .row .prog { font-size:15px; color:var(--soft); }
+  .row .empty { color:var(--muted); font-weight:400; }
+  .row ul.did { list-style:none; margin:0; padding:0; display:grid; gap:6px; font-size:14.5px;
+                color:var(--soft); line-height:1.7; }
+  .row .didtoggle { margin-top:6px; }
 
-  /* Right-hand meta column: aligned across all rows for vertical scanning */
-  .side { grid-column:2; grid-row:1 / span 2; display:flex; flex-direction:column; gap:4px;
-          font-family:var(--mono); font-size:12.5px; color:var(--muted); padding-top:3px; }
-  .side .val { word-break:break-all; }
-  /* Copyable follow/resume commands and the small bordered action buttons are
-     shared between the list rows and the kanban cards. */
-  .side .resume, .kcard .kfollow { user-select:all; cursor:copy; color:var(--text); }
-  .act, .kbtn { font-family:var(--mono); font-size:12px; font-weight:600; color:var(--muted);
-                background:none; cursor:pointer; border:1px solid var(--border);
-                border-radius:6px; padding:3px 11px; }
-  .side .act { align-self:flex-start; margin-top:4px; }
-  .act:hover, .kbtn:hover:not([disabled]) { color:var(--working); border-color:var(--working); }
-  .side .act.reopen:hover { color:var(--accent); border-color:var(--accent); }
-  .act.armed { color:var(--error); border-color:var(--error); font-weight:700; }
+  /* 右邊的 meta 欄：每張卡對齊，方便縱向掃過 */
+  /* 窄卡片：meta 是內文下面的一排；寬卡片（≥1000px）：貼在內文右邊 */
+  .rmeta { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; font-size:13.5px;
+           line-height:1.7; color:var(--muted); min-width:0; padding-top:14px; border-top:1px solid var(--line); }
+  .rmeta .btn { margin-left:auto; }
+  @container (min-width: 1000px) {
+    .row { grid-template-columns:minmax(0,1fr) 260px; }
+    .rmeta { flex-direction:column; flex-wrap:nowrap; align-items:flex-start; gap:12px;
+             padding-top:2px; border-top:none; }
+    .rmeta .btn { margin-left:0; }
+  }
+  .rmeta .val { overflow-wrap:anywhere; }
+  .live { display:inline-flex; align-items:center; gap:6px; color:var(--working); font-weight:500; }
   .livedot { display:inline-block; width:8px; height:8px; border-radius:50%;
              background:var(--working); animation:pulse 2s ease-out infinite; }
   @keyframes pulse { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--working) 55%, transparent); }
                      70% { box-shadow:0 0 0 7px transparent; } 100% { box-shadow:0 0 0 0 transparent; } }
-  @media (max-width: 980px) {
-    .row { grid-template-columns:1fr; }
-    .side { grid-column:1; grid-row:auto; }
+  @media (max-width: 819px) {
+    .rcard { padding:18px 16px; }
+    .row .flow { grid-template-columns:minmax(0,1fr); gap:2px 0; }
+    .row .flow .tag { text-align:left; margin-top:10px; }
+    .row .flow .tag:first-child { margin-top:0; }
   }
   .dirty { color:var(--waiting); font-weight:700; }
   .flash { animation:flash 1.2s ease-out; }
-  @keyframes flash { from { background:color-mix(in srgb, var(--accent) 18%, var(--card)); } }
-  .empty-board { color:var(--muted); font-size:15px; }
+  @keyframes flash { from { background:color-mix(in srgb, var(--accent) 16%, var(--bg)); } }
+  .empty-board { color:var(--muted); padding:36px 0; }
 
-  /* ---- header view switch: a stamp, not a pill ---- */
-  .seg { margin-left:auto; align-self:center; display:flex; font-family:var(--mono); font-size:13px;
-         border:1px solid var(--border); border-radius:6px; overflow:hidden; }
-  .seg button { font:inherit; color:var(--muted); background:none; border:none; cursor:pointer;
-                padding:3px 13px; }
-  .seg button + button { border-left:1px solid var(--border); }
-  .seg button.on { background:var(--text); color:var(--bg); font-weight:600; }
-  .seg + .toggle { margin-left:0; }
-  /* quiet link over to the diary at /diary */
-  .diary { font-family:var(--mono); font-size:13px; color:var(--muted); text-decoration:none;
-           align-self:center; }
-  .diary:hover { color:var(--accent); }
-  .diary + .toggle { margin-left:0; }
-  .toggle[hidden] { display:none; }
+  /* ---- 看板：五欄，只有這個容器會左右捲 ---- */
+  .kboard { display:flex; gap:16px; align-items:stretch; padding-bottom:12px; }
+  .kanban { flex:1 1 0; min-width:0; display:grid; grid-auto-flow:column;
+            grid-template-columns:repeat(var(--ncols,4),minmax(200px,1fr)); gap:16px;
+            align-items:start; overflow-x:auto; }
+  /* 完成欄藏起來時，拖曳中才出現的右側投放區 */
+  .col.dropstrip { flex:0 0 120px; --scol:var(--done); background:transparent; border:1px dashed var(--line);
+                   align-items:center; justify-content:flex-start; text-align:center; padding:80px 10px 10px;
+                   text-wrap:balance; color:var(--muted); font-size:13px; }
+  .col { display:flex; flex-direction:column; gap:10px; min-width:0; background:var(--lane);
+         border-radius:10px; padding:10px; }
+  .col.backlog { --scol:var(--backlog); } .col.working { --scol:var(--working); }
+  .col.waiting { --scol:var(--waiting); } .col.review { --scol:var(--review); }
+  .col.done { --scol:var(--done); }
+  .col.dragover { outline:2px dashed var(--scol); outline-offset:2px; }
+  .col-head { display:flex; align-items:center; gap:8px; padding:4px 4px 2px; }
+  .col-head .cdot { width:8px; height:8px; border-radius:50%; background:var(--scol); flex:none; }
+  .col-head h2 { font-size:14px; font-weight:700; }
+  .col-head .ccount { color:var(--muted); font-size:12px; }
+  .col-empty { padding:18px 8px; text-align:center; color:var(--muted); font-size:13px;
+               border:1px dashed var(--dash); border-radius:8px; }
 
-  /* ---- kanban: five columns, only this container scrolls sideways ---- */
-  .kanban { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(228px,1fr); gap:18px;
-            overflow-x:auto; padding-bottom:12px; }
-  .col { display:flex; flex-direction:column; gap:10px; min-width:0; }
-  .col.working { --scol:var(--working); } .col.waiting { --scol:var(--waiting); }
-  .col.review  { --scol:var(--review); }  .col.done    { --scol:var(--done); }
-  /* the backlog column alone is a recessed tray — "still in the drawer" */
-  .col.backlog { --scol:var(--backlog); background:color-mix(in srgb, var(--text) 4%, var(--bg));
-                 border:1px dashed color-mix(in srgb, var(--backlog) 45%, transparent);
-                 border-radius:10px; padding:10px; }
-  .col.dragover { outline:2px dashed var(--scol); outline-offset:4px; }
-  .col-head { display:flex; align-items:center; gap:8px; }
-  .col-head .cname { font-family:var(--display); font-size:15px; font-weight:700; }
-  .col-head .ccount { font-family:var(--mono); font-size:12px; color:var(--muted); }
-  .sdot.backlog { background:var(--backlog); }
-
-  .addslot { width:100%; font-family:var(--mono); font-size:13px; color:var(--muted);
-             background:none; border:1px dashed color-mix(in srgb, var(--backlog) 55%, transparent);
-             border-radius:8px; padding:12px; cursor:pointer; text-align:center; }
-  .addslot:hover { color:var(--text); border-color:var(--backlog); }
-
-  .kcard { background:var(--card); border:1px solid var(--border);
-           border-left:3px solid var(--phue-line); border-radius:8px; padding:11px 12px 10px 13px;
-           display:flex; flex-direction:column; gap:6px; cursor:grab; }
+  .kcard { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:12px;
+           display:flex; flex-direction:column; gap:8px; cursor:grab; }
   .kcard.enter { animation:rise .35s ease-out backwards; }
-  .kcard.dragging { opacity:.55; cursor:grabbing; }
-  .col.done .kcard { opacity:.55; }
-  .kcard .ktitle { font-family:var(--display); font-size:15px; font-weight:700; line-height:1.35; }
-  .kcard .kmeta { font-family:var(--mono); font-size:11.5px; color:var(--muted); line-height:1.55;
-                  word-break:break-word; }
-  .kcard .knext { background:var(--accent-soft); border-radius:8px; padding:6px 10px;
-                  font-size:14px; font-weight:600; line-height:1.5; }
-  .kcard .knext .ktag { font-family:var(--mono); font-size:10.5px; font-weight:700;
-                        letter-spacing:.08em; color:var(--accent); margin-right:7px; }
-  .kcard .kempty { color:var(--muted); font-style:italic; font-size:13.5px; }
-  .kcard .kfollow { font-family:var(--mono); font-size:11.5px; word-break:break-all; }
+  .kcard.dragging { opacity:.7; cursor:grabbing; box-shadow:0 8px 20px rgba(0,0,0,.22); }
+  .col.done .kcard { opacity:.6; }
+  .kcard .ktitle { font-size:14.5px; font-weight:500; line-height:1.5; overflow-wrap:anywhere; }
+  .kcard .kask { font-size:13px; line-height:1.55; background:var(--ask-bg); color:var(--ask-ink);
+                 border-radius:6px; padding:6px 8px; overflow-wrap:anywhere; }
+  .kcard .knext { font-size:13px; line-height:1.55; color:var(--soft); overflow-wrap:anywhere; }
+  .kcard .kempty { color:var(--muted); font-size:13px; }
+  .kcard .kfoot { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; font-size:12px;
+                  color:var(--muted); }
+  .kcard .ptag { display:inline-flex; align-items:center; gap:6px; background:var(--ptint);
+                 border-radius:4px; padding:1px 6px; color:var(--ink); max-width:100%; }
+  .kcard .ptag::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--phue); flex:none; }
+  .kcard .kage { margin-left:auto; }
   .kcard .krow { display:flex; gap:8px; justify-content:flex-end; align-items:center; }
-  .kbtn[disabled] { opacity:.5; cursor:default; }
 
-  /* ---- kick-off popover, anchored inside the card ---- */
-  .kick { display:flex; flex-direction:column; gap:8px; margin-top:2px; padding:9px 10px;
-          border:1px solid var(--border); border-radius:8px;
-          background:color-mix(in srgb, var(--text) 3%, var(--card)); }
+  /* ---- 開始執行的小面板，放在卡片裡 ---- */
+  .kick { display:flex; flex-direction:column; gap:8px; padding:9px 10px;
+          border:1px solid var(--line); border-radius:8px; background:var(--side); }
   .kick .krow { justify-content:flex-start; flex-wrap:wrap; }
-  .kick .klabel { font-family:var(--mono); font-size:11.5px; color:var(--muted); letter-spacing:.06em;
-                  flex:none; white-space:nowrap; }
-  .chip { display:inline-flex; align-items:center; font-family:var(--mono); font-size:12px;
-          color:var(--muted); border:1px solid var(--border); border-radius:999px;
-          padding:2px 11px; cursor:pointer; }
+  .kick .klabel { font-size:12.5px; color:var(--muted); flex:none; white-space:nowrap; }
+  .chip { display:inline-flex; align-items:center; font-size:13px; color:var(--muted);
+          border:1px solid var(--line); border-radius:999px; padding:2px 11px; cursor:pointer; }
   .chip input { position:absolute; width:1px; height:1px; opacity:0; }
-  .chip.on { color:var(--text); font-weight:600; border-color:var(--accent); background:var(--accent-soft); }
+  .chip.on { color:var(--ink); font-weight:500; border-color:var(--accent);
+             background:color-mix(in srgb, var(--accent) 12%, var(--bg)); }
   .chip:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
-  .kchk { display:flex; align-items:flex-start; gap:7px; font-size:12.5px; color:var(--muted);
-          line-height:1.45; cursor:pointer; }
+  .kchk { display:flex; align-items:flex-start; gap:7px; font-size:13px; color:var(--muted);
+          line-height:1.5; cursor:pointer; }
+  .kchk input { accent-color:var(--accent); margin-top:5px; }
   .kchk input[disabled] + span { opacity:.55; }
-  .kerr { font-family:var(--mono); font-size:11.5px; color:var(--error); line-height:1.5;
-          word-break:break-word; }
+  .kerr { font-size:13px; color:var(--error); line-height:1.5; overflow-wrap:break-word; }
 
-  /* ---- add form (replaces the ＋ slot while open) ---- */
-  .addform { display:grid; grid-template-columns:58px minmax(0,1fr); gap:7px 12px;
-             background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px; }
-  .addform .tag { font-size:12.5px; font-weight:700; text-align:right; padding-top:6px;
-                  letter-spacing:.08em; color:var(--muted); }
-  .addform input, .addform textarea { width:100%; font-family:var(--display); font-size:14px;
-             color:var(--text); background:var(--bg); border:1px solid var(--border);
-             border-radius:6px; padding:5px 8px; }
-  .addform input.f-dir { font-family:var(--mono); font-size:12.5px; }
-  .addform textarea { resize:vertical; line-height:1.5; }
-  .addform .kerr { grid-column:2; }
-  .addform .krow { grid-column:1 / -1; justify-content:flex-end; flex-wrap:wrap; }
+  /* ---- 新增待辦表單（展開時取代「排一件事」） ---- */
+  .addform { display:flex; flex-direction:column; gap:4px; padding:10px; }
+  .addform .tag { font-size:12px; color:var(--muted); margin-top:4px; }
+  .addform input, .addform textarea { width:100%; font:400 14px/1.5 var(--text); color:var(--ink);
+             background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  .addform input.f-dir { font:400 12.5px/1.5 var(--code); }
+  .addform textarea { resize:vertical; }
+  .addform .krow { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:6px; }
 
-  /* ---- one-line notice above the 進行中 column ---- */
-  .notice { font-family:var(--mono); font-size:11.5px; line-height:1.5; border-radius:8px;
-            padding:7px 10px; user-select:all; cursor:copy; overflow-wrap:break-word;
+  /* ---- 進行中欄上方的一行提示 ---- */
+  .notice { font:400 12.5px/1.5 var(--code); border-radius:8px; padding:7px 10px; user-select:all;
+            cursor:copy; overflow-wrap:break-word; color:var(--ink);
             border:1px solid color-mix(in srgb, var(--working) 45%, transparent);
-            background:color-mix(in srgb, var(--working) 10%, var(--card)); color:var(--text); }
+            background:color-mix(in srgb, var(--working) 10%, var(--bg)); }
   .notice.err { border-color:color-mix(in srgb, var(--error) 45%, transparent);
-                background:color-mix(in srgb, var(--error) 10%, var(--card)); color:var(--error); }
+                background:color-mix(in srgb, var(--error) 10%, var(--bg)); color:var(--error); }
 
   /* 卡片用 :focus（不是 :focus-visible）：`[` `]` 是對「有焦點的卡片」動作，
      所以焦點在哪一定要看得見，重畫後也還在。 */
-  .kcard:focus, .kanban :focus-visible, .seg button:focus-visible {
-    outline:2px solid var(--accent); outline-offset:2px; }
+  .kcard:focus, .kanban :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
   @media (max-width: 720px) {
-    .kanban { grid-auto-flow:row; grid-auto-columns:auto; overflow-x:visible; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .row.enter, .kcard.enter, .flash, .hb .dot.beat, .livedot { animation:none; }
+    .kanban { grid-auto-flow:row; grid-template-columns:minmax(0,1fr); overflow-x:visible; }
+    .kboard { flex-direction:column; }
+    .col.dropstrip { flex:0 0 auto; min-height:64px; }
   }
 </style>
 </head>
 <body>
-<header>
-  <h1>Active Work</h1>
-  <span class="hb" id="hb"><span class="dot" id="hbdot"></span><span id="hbtext">loading…</span></span>
-  <div class="seg" id="viewSwitch" role="group" aria-label="檢視方式">
-    <button type="button" data-view="list">清單</button>
-    <button type="button" data-view="kanban">看板</button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="main">
+  <div class="ptool">
+    <h1 id="ptitle">清單</h1>
+    <span class="help" id="phelp"></span>
+    <div class="tr">
+      <label class="check" id="doneColToggle" hidden><input type="checkbox" id="showDoneCol"> 顯示完成</label>
+      <span class="chip-ask" id="askchip" hidden></span>
+      <label class="check" id="doneToggle"><input type="checkbox" id="showDone"> 顯示 7 天內完成的</label>
+      <button type="button" class="btn primary" id="newTodo" hidden>新增待辦</button>
+    </div>
   </div>
-  <a class="diary" href="/diary">日誌</a>
-  <label class="toggle" id="doneToggle"><input type="checkbox" id="showDone"> show done</label>
-</header>
-<div class="rule"></div>
-<main id="board"></main>
+  <main class="content" id="content"></main>
+</div>
+<script src="/aw.js"></script>
 <script>
+const { esc, hueVars, fmtDuration, ageZh, STATE_LABEL } = AW;
 const POLL_MS = 2000;
-const board = document.getElementById('board');
+const board = document.getElementById('content');
+AW.initShell({ sync: true });
+AW.onFilter(() => render(lastData));   // 側欄勾選專案後，清單與看板立刻重畫
 const STATE_ORDER = ['working', 'waiting', 'review', 'done'];
 let lastStamp = {};
 let lastData = null;
@@ -270,12 +223,24 @@ const KANBAN_COLUMNS = [
 ];
 const KANBAN_STATES = KANBAN_COLUMNS.map(column => column.state);
 const DONE_WINDOW_MS = 7 * 86400 * 1000;
+const EMPTY_HINT_STATES = ['working', 'waiting', 'review'];   // 空欄顯示虛線提示的欄
 
-let view = 'list';
-try {
-  const saved = localStorage.getItem('aw.view');
-  if (saved === 'list' || saved === 'kanban') view = saved;
-} catch (error) { /* 沒有 localStorage 就用預設清單 */ }
+// 網址 #list / #board 決定檢視；沒有 hash 就用上次的選擇（aw.view：list|kanban），預設清單。
+const HASH_VIEW = { '#list': 'list', '#board': 'kanban' };
+let view = HASH_VIEW[location.hash] || 'list';
+if (!HASH_VIEW[location.hash]) {
+  try {
+    const saved = localStorage.getItem('aw.view');
+    if (saved === 'list' || saved === 'kanban') view = saved;
+  } catch (error) { /* 沒有 localStorage 就用預設清單 */ }
+}
+
+// 看板預設只畫四欄；勾「顯示完成」才多一欄完成（aw.showDoneCol：'1' 顯示 / '0' 隱藏）。
+let showDoneCol = false;
+try { showDoneCol = localStorage.getItem('aw.showDoneCol') === '1'; } catch (error) { /* 沒有就維持隱藏 */ }
+function visibleColumns() {
+  return KANBAN_COLUMNS.filter(column => column.state !== 'done' || showDoneCol);
+}
 
 let addOpen = false;      // 待辦欄的新增表單是否展開
 let kickPanel = null;     // 開啟中的 kick popover 的 task id
@@ -292,52 +257,39 @@ function openPanels(next) {
   render(lastData);
 }
 
+const doneColBox = document.getElementById('showDoneCol');
+doneColBox.checked = showDoneCol;
+doneColBox.onchange = event => {
+  showDoneCol = event.target.checked;
+  try { localStorage.setItem('aw.showDoneCol', showDoneCol ? '1' : '0'); } catch (error) { /* 私密視窗會擋，忽略 */ }
+  panelDirty = true;   // 欄位數變了，整個看板重畫
+  render(lastData);
+};
+
 document.getElementById('showDone').onchange = event => {
   showDone = event.target.checked;
   render(lastData);
 };
-
-const viewSwitch = document.getElementById('viewSwitch');
-viewSwitch.addEventListener('click', event => {
-  const button = event.target.closest('button[data-view]');
-  if (button) setView(button.dataset.view);
-});
 
 function setView(next) {
   if (next !== 'list' && next !== 'kanban') return;
   if (next !== view) { addOpen = false; kickPanel = null; notice = null; }
   view = next;
   try { localStorage.setItem('aw.view', view); } catch (error) { /* 私密視窗會擋，忽略 */ }
-  for (const button of viewSwitch.querySelectorAll('button[data-view]')) {
-    const on = button.dataset.view === view;
-    button.classList.toggle('on', on);
-    button.setAttribute('aria-pressed', on ? 'true' : 'false');
-  }
+  const hash = view === 'kanban' ? '#board' : '#list';
+  if (location.hash !== hash) history.replaceState(null, '', hash);   // 補上 hash，重新整理才會停在同一頁
+  AW.setActive(view === 'kanban' ? 'board' : 'list');
+  document.getElementById('ptitle').textContent = view === 'kanban' ? '看板' : '清單';
   document.getElementById('doneToggle').hidden = view === 'kanban';
+  document.getElementById('newTodo').hidden = view !== 'kanban';
+  document.getElementById('doneColToggle').hidden = view !== 'kanban';
   render(lastData);
 }
 
-function age(iso) {
-  const seconds = Math.max(0, (Date.now() - new Date(iso)) / 1000);
-  if (seconds < 60) return 'just now';
-  if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
-  if (seconds < 86400) return Math.floor(seconds / 3600) + 'h ago';
-  return Math.floor(seconds / 86400) + 'd ago';
-}
-
-// Safe in text AND attribute positions: task fields come from agents and
-// end up inside aria-label="…" / value="…", so quotes must be escaped too.
-function esc(text) {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function projectHue(name) {
-  let hash = 0;
-  for (const ch of name.toLowerCase()) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-  return hash % 360;
-}
+// 清單 <-> 看板只換 hash，不重新載入。
+window.addEventListener('hashchange', () => {
+  if (HASH_VIEW[location.hash]) setView(HASH_VIEW[location.hash]);
+});
 
 function resumeCommand(task) {
   if (!task.agent || !task.session_id) return null;
@@ -347,13 +299,6 @@ function resumeCommand(task) {
 }
 
 function byRecency(a, b) { return b.updated_at.localeCompare(a.updated_at); }
-
-function fmtDuration(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 1) return '<1m';
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
-}
 
 function isLive(task) {
   return task.last_ping && (Date.now() / 1000 - task.last_ping) < 120;
@@ -365,14 +310,14 @@ const armed = new Map();
 
 function actionButton(task) {
   const action = task.state === 'done' ? 'reopen' : 'done';
-  const label = task.state === 'done' ? '↺ reopen' : '✓ done';
+  const label = task.state === 'done' ? '重新開啟' : '完成';
   const isArmed = (armed.get(`${action}:${task.id}`) || 0) > Date.now();
-  return `<button class="act ${action}${isArmed ? ' armed' : ''}"
+  return `<button class="btn ${action}${isArmed ? ' armed' : ''}"
     data-id="${esc(task.id)}" data-action="${action}">${isArmed ? '再點一次確認' : label}</button>`;
 }
 
 board.addEventListener('click', async event => {
-  const button = event.target.closest('button.act');
+  const button = event.target.closest('button[data-action]');
   if (!button) return;
   const key = `${button.dataset.action}:${button.dataset.id}`;
   if ((armed.get(key) || 0) > Date.now()) {
@@ -409,42 +354,105 @@ function byStateThenRecency(a, b) {
   return priority !== 0 ? priority : byRecency(a, b);
 }
 
+const DID_SHOWN = 3;            // 做了：預設只顯示最新 3 項
+const didExpanded = new Set();  // 展開「顯示全部」的 task id；輪詢重畫也記得
+
+// details 是舊到新存的；畫面上新的在上面。
+function didHtml(task) {
+  const all = task.details || [];
+  if (!all.length) return '';
+  const open = didExpanded.has(task.id);
+  const lines = (open ? all : all.slice(-DID_SHOWN)).slice().reverse();
+  const toggle = all.length > DID_SHOWN
+    ? `<button type="button" class="btn quiet didtoggle" data-id="${esc(task.id)}">${open ? '收起' : `顯示全部 ${all.length} 項`}</button>`
+    : '';
+  return `<span class="tag">做了</span><div class="cont"><ul class="did">${lines.map(line => `<li>${esc(line)}</li>`).join('')}</ul>${toggle}</div>`;
+}
+
+// 這張卡屬於哪個對話、哪個工具：工具標籤、對話圖示與名稱（有名字才有）、短 id、其他對話數，
+// 全部收在一個安靜的小標籤裡。
+function convHtml(task) {
+  const c = task.conversation;
+  if (!c) return '';   // 沒有對話資訊就不畫標籤
+  const kind = { 'Claude Code': 't-claude', Codex: 't-codex', Antigravity: 't-agy' }[c.tool] || '';
+  const icon = '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>';
+  const more = c.more > 0
+    ? `<span class="more" title="另外還有 ${c.more} 個對話寫過這個任務">+${c.more}</span>`
+    : '';
+  return `<span class="conv"><span class="tool ${kind}">${esc(c.tool)}</span>` +
+    (c.name ? `<span class="nm">${icon}<span class="cname" title="${esc(c.name)}">${esc(c.name)}</span></span>` : '') +
+    `<span class="cid" title="${esc(c.id)}">${esc(c.short)}</span>${more}</span>`;
+}
+
 function rowHtml(task, index) {
   const resume = resumeCommand(task);
   const changed = lastStamp[task.id] && lastStamp[task.id] !== task.updated_at;
   const enter = firstRender ? ` enter" style="animation-delay:${index * 45}ms` : '';
-  return `<article class="row ${task.state}${changed ? ' flash' : ''}${enter}">
-    <div class="head">
-      <span class="state-tag"><span class="sdot ${task.state}"></span></span>
-      <span class="title">${esc(task.title)}</span>
-      <span class="id">${esc(task.id)}</span>
-      ${task.agent ? `<span class="via">${esc(task.agent)}</span>` : ''}
-      <span class="state-label ${task.state}" style="margin-left:auto">${task.state}</span>
+  return `<article class="rcard ${task.state}${changed ? ' flash' : ''}${enter}"><div class="row">
+    <div class="rmain">
+      <div>
+        <div class="head">
+          <span class="title">${esc(task.title)}</span>
+          <span class="state ${task.state}">${STATE_LABEL[task.state]}</span>
+        </div>
+      </div>
+      <div class="sub">
+        <span class="code">${esc(task.id)}</span>
+        ${convHtml(task)}
+      </div>
+      <div class="flow">
+        ${task.ask ? `<span class="tag">待決定</span><div class="cont"><div class="ask">${esc(task.ask)}</div></div>` : ''}
+        <span class="tag">下一步</span>
+        <div class="cont"><p class="nextline${task.next ? '' : ' empty'}">${esc(task.next || '尚未設定下一步')}</p></div>
+        <span class="tag">進度</span>
+        <div class="cont"><p class="prog${task.summary ? '' : ' empty'}">${esc(task.summary || '尚未記錄進度')}</p></div>
+        ${didHtml(task)}
+      </div>
     </div>
-    <div class="flow">
-      ${task.ask ? `<span class="tag ask">待決定</span>
-      <span class="text ask">${esc(task.ask)}</span>` : ''}
-      <span class="tag next">下一步</span>
-      <span class="text next${task.next ? '' : ' empty'}">${esc(task.next || '尚未設定下一步')}</span>
-      <span class="tag now">進度</span>
-      <span class="text now${task.summary ? '' : ' empty'}">${esc(task.summary || '尚未記錄進度')}</span>
-      ${task.details && task.details.length ? `<span class="tag did">做了</span>
-      <ul class="did">${task.details.map(line => `<li>${esc(line)}</li>`).join('')}</ul>` : ''}
-    </div>
-    <div class="side">
-      <span>${age(task.updated_at)}${task.time_seconds ? ` · ⏱ ${fmtDuration(task.time_seconds)}` : ''}${isLive(task) ? ' <span class="livedot" title="agent 正在執行"></span>' : ''}</span>
-      <span class="val">⎇ ${esc(task.branch || '—')}${task.dirty ? ' <span class="dirty">*</span>' : ''}</span>
-      ${resume ? `<span class="val resume" title="點一下全選，複製後貼到 terminal">${esc(resume)}</span>` : ''}
-      ${task.sessions && task.sessions.length > 1
-        ? `<span title="這個任務被 ${task.sessions.length} 個對話寫過，aw resume ${esc(task.id)} --list 可列出全部">+${task.sessions.length - 1} 個對話</span>`
-        : ''}
+    <div class="rmeta">
+      <span>${ageZh(task.updated_at)}${task.time_seconds ? ` · ⏱ ${fmtDuration(task.time_seconds)}` : ''}</span>
+      ${isLive(task) ? '<span class="live" title="agent 正在執行"><span class="livedot"></span>執行中</span>' : ''}
+      <span class="val code">⎇ ${esc(task.branch || '—')}${task.dirty ? ' <span class="dirty">*</span>' : ''}</span>
+      ${resume ? `<span class="val code copy" title="點一下全選，複製後貼到 terminal">${esc(resume)}</span>` : ''}
       ${actionButton(task)}
     </div>
-  </article>`;
+  </div></article>`;
+}
+
+// 「顯示全部 / 收起」：展開狀態記在 didExpanded，重畫後把焦點還給同一顆按鈕。
+board.addEventListener('click', event => {
+  const toggle = event.target.closest('button.didtoggle');
+  if (!toggle) return;
+  const id = toggle.dataset.id;
+  if (didExpanded.has(id)) didExpanded.delete(id); else didExpanded.add(id);
+  render(lastData);
+  const again = board.querySelector(`button.didtoggle[data-id="${CSS.escape(id)}"]`);
+  if (again) again.focus({ preventScroll: true });
+});
+
+// 側欄的分頁數字、專案清單與工具列的說明、等你決定的提示，都從同一份 tasks.json 算。
+function updateChrome(data) {
+  AW.setCounts(AW.countsFrom(data.tasks));
+  AW.setProjects(data.tasks);
+  const shown = data.tasks.filter(task => !AW.isHidden(task.project));
+  const mine = shown.filter(task => task.state !== 'done' && task.state !== 'backlog');
+  const asking = shown.filter(task => task.state !== 'done' && task.ask).length;
+  const chip = document.getElementById('askchip');
+  chip.hidden = asking === 0;
+  chip.textContent = `${asking} 件等你決定`;
+  document.getElementById('phelp').textContent = view === 'kanban'
+    ? '拖曳卡片換欄，或選取後按 [ ]'
+    : `手上 ${mine.length} 件，分在 ${new Set(mine.map(task => task.project.toLowerCase())).size} 個專案`;
 }
 
 function render(data) {
-  if (!data) return;
+  if (!data) {
+    document.getElementById('phelp').textContent = view === 'kanban'
+      ? '拖曳卡片換欄，或選取後按 [ ]' : '';
+    return;
+  }
+  updateChrome(data);
   if (view === 'kanban') renderKanban(data); else renderList(data);
   firstRender = false;
   for (const task of data.tasks) lastStamp[task.id] = task.updated_at;
@@ -452,9 +460,12 @@ function render(data) {
 
 function renderList(data) {
   // 待辦只住在看板的抽屜裡，清單維持「手上正在跑的東西」（跟 `aw list` 一致）。
+  // 完成的任務跟看板一樣，只留 7 天內的。
+  const cutoff = Date.now() - DONE_WINDOW_MS;
   const visible = data.tasks
     .filter(task => task.state !== 'backlog')
-    .filter(task => showDone || task.state !== 'done')
+    .filter(task => !AW.isHidden(task.project))
+    .filter(task => task.state !== 'done' || (showDone && new Date(task.updated_at).getTime() >= cutoff))
     .sort(byRecency);
 
   // Group case-insensitively; display the first spelling encountered.
@@ -469,25 +480,27 @@ function renderList(data) {
   let html = '';
   let index = 0;
   for (const { name: project, tasks } of groups.values()) {
-    const hue = projectHue(project);
     const counts = {};
     for (const task of tasks) counts[task.state] = (counts[task.state] || 0) + 1;
     const states = STATE_ORDER.filter(state => counts[state])
-      .map(state => `<span class="pstate"><span class="sdot ${state}"></span>${state} ${counts[state]}</span>`)
+      .map(state => `<span class="state ${state}">${STATE_LABEL[state]} ${counts[state]}</span>`)
       .join('');
-    html += `<section class="project"
-        style="--phue-line:light-dark(hsla(${hue},55%,45%,.55), hsla(${hue},65%,65%,.6))">
-      <div class="project-head">
-        <span class="swatch"></span>
-        <span class="pname">${esc(project)}</span>
-        <span class="pcount">${tasks.length} task${tasks.length > 1 ? 's' : ''}</span>
+    html += `<section class="psec" style="${hueVars(project)}">
+      <div class="psec-head">
+        <span class="proj lg">${esc(project)}</span>
+        <span class="pcount">${tasks.length} 件</span>
         <span class="pstates">${states}</span>
       </div>
       <div class="rows">${tasks.map(task => rowHtml(task, index++)).join('')}</div>
     </section>`;
   }
 
-  board.innerHTML = html || '<p class="empty-board">No active work.</p>';
+  if (!html && AW.allHidden()) {
+    board.innerHTML = `<p class="empty-board">${AW.ALL_HIDDEN_TEXT}</p>`;
+    return;
+  }
+  board.innerHTML = html ? `<div class="plist">${html}</div>` :
+    '<p class="empty-board">手上沒有進行中的工作。到看板排一件事，或在終端機執行 <span class="code">aw start</span>。</p>';
 }
 
 /* ------------------------------ kanban view ------------------------------ */
@@ -539,45 +552,47 @@ function kickPanelHtml(task) {
       <span>在新的 worktree 裡做（只有 claude 支援）</span></label>
     <div class="kerr" hidden></div>
     <div class="krow">
-      <button type="button" class="kbtn kcancel">取消</button>
-      <button type="button" class="kbtn kgo">開始執行</button>
+      <button type="button" class="btn kcancel">取消</button>
+      <button type="button" class="btn primary kgo">開始執行</button>
     </div>
   </div>`;
 }
 
 function cardHtml(task, index) {
-  const hue = projectHue(task.project);
   const backlog = task.state === 'backlog';
   const changed = lastStamp[task.id] && lastStamp[task.id] !== task.updated_at;
   const fresh = !(task.id in lastStamp);
-  const delay = firstRender ? ` style="animation-delay:${index * 45}ms"` : '';
+  const delay = firstRender;
 
   let chip = '';
   if (backlog && task.summary) {
     chip = `<div class="knext">${esc(task.summary)}</div>`;
   } else if (task.next) {
-    chip = `<div class="knext"><span class="ktag">下一步</span>${esc(task.next)}</div>`;
+    chip = `<div class="knext">${esc(task.next)}</div>`;
   } else if (backlog) {
     chip = '<div class="kempty">尚未設定下一步</div>';
   }
 
+  const ask = task.ask ? `<div class="kask">${esc(task.ask)}</div>` : '';
   const follow = kickoffLine(task);
   const removeArmed = (armed.get(`remove:${task.id}`) || 0) > Date.now();
   const actions = backlog ? `<div class="krow">
-      <button type="button" class="kbtn kickopen" data-id="${esc(task.id)}">▶ 開始</button>
-      <button class="act remove${removeArmed ? ' armed' : ''}" data-id="${esc(task.id)}"
-        data-action="remove" data-arm-label="再點一次移除" title="移除這個待辦">${removeArmed ? '再點一次移除' : '×'}</button>
+      <button type="button" class="btn kickopen" data-id="${esc(task.id)}">開始</button>
+      <button class="btn remove${removeArmed ? ' armed' : ''}" data-id="${esc(task.id)}"
+        data-action="remove" data-arm-label="再點一次移除" title="移除這個待辦">${removeArmed ? '再點一次移除' : '移除'}</button>
     </div>` : '';
+  const detail = [task.time_seconds ? `⏱ ${fmtDuration(task.time_seconds)}` : '']
+    .filter(Boolean).join(' · ');
 
   return `<article class="kcard${fresh ? ' enter' : ''}${changed ? ' flash' : ''}"
     draggable="true" tabindex="0" data-id="${esc(task.id)}"
     aria-label="${esc(task.title)}"
-    style="--phue-line:light-dark(hsla(${hue},55%,45%,.55), hsla(${hue},65%,65%,.6))"${delay}>
+    style="${hueVars(task.project)}${delay ? `; animation-delay:${index * 45}ms` : ''}">
     <div class="ktitle">${esc(task.title)}</div>
-    <div class="kmeta">${esc(task.project)} · ${esc(task.id)}${task.agent ? ` · via ${esc(task.agent)}` : ''}</div>
-    ${chip}
-    <div class="kmeta">${age(task.updated_at)}${task.time_seconds ? ` · ⏱ ${fmtDuration(task.time_seconds)}` : ''}${isLive(task) ? ' <span class="livedot" title="agent 正在執行"></span>' : ''}</div>
-    ${follow ? `<div class="kfollow" title="點一下全選，複製後貼到 terminal">${esc(follow)}</div>` : ''}
+    ${task.conversation ? `<div class="kconv">${convHtml(task)}</div>` : ''}
+    ${ask}${chip}
+    <div class="kfoot"><span class="ptag">${esc(task.project)}</span><span class="code">${esc(task.id)}</span>${isLive(task) ? '<span class="live" title="agent 正在執行">執行中</span>' : ''}<span class="kage"${detail ? ` title="${esc(detail)}"` : ''}>${ageZh(task.updated_at)}</span></div>
+    ${follow ? `<div class="code copy" title="點一下全選，複製後貼到 terminal">${esc(follow)}</div>` : ''}
     ${actions}
     ${kickPanel === task.id ? kickPanelHtml(task) : ''}
   </article>`;
@@ -586,7 +601,7 @@ function cardHtml(task, index) {
 function addFormHtml() {
   const options = projectHomes()
     .map(home => `<option value="${esc(home.name)}"></option>`).join('');
-  return `<form class="addform">
+  return `<form class="panel addform">
     <span class="tag">專案</span>
     <input class="f-project" name="project" list="aw-projects" autocomplete="off" aria-label="專案">
     <datalist id="aw-projects">${options}</datalist>
@@ -600,40 +615,63 @@ function addFormHtml() {
     <input class="f-next" name="next" autocomplete="off" aria-label="第一步">
     <div class="kerr" hidden></div>
     <div class="krow">
-      <button type="button" class="kbtn addcancel">取消</button>
-      <button type="submit" class="kbtn addgo">加入待辦</button>
+      <button type="button" class="btn addcancel">取消</button>
+      <button type="submit" class="btn primary addgo">加入待辦</button>
     </div>
   </form>`;
 }
 
 function columnHtml(column, tasks, startIndex) {
   const count = column.state === 'done' ? '7 天內' : String(tasks.length);
-  let html = `<div class="col-head"><span class="sdot ${column.state}"></span>
-    <span class="cname">${column.label}</span><span class="ccount">${count}</span></div>`;
+  let html = `<div class="col-head"><span class="cdot"></span><h2>${column.label}</h2>
+    <span class="ccount">${count}</span></div>`;
   if (notice && notice.column === column.state && notice.until > Date.now()) {
     html += `<div class="notice${notice.tone === 'err' ? ' err' : ''}">${esc(notice.text)}</div>`;
   }
   if (column.state === 'backlog') {
     html += addOpen ? addFormHtml()
-      : '<button type="button" class="addslot">＋ 排一件事</button>';
+      : '<button type="button" class="btn slot addslot">排一件事</button>';
   }
   html += tasks.map((task, offset) => cardHtml(task, startIndex + offset)).join('');
+  if (!tasks.length && EMPTY_HINT_STATES.includes(column.state)) {
+    html += '<p class="col-empty">把卡住的工作拖到這裡</p>';
+  }
   return html;
 }
 
+// 欄位依 visibleColumns() 建；顯示的欄位組合變了就整個重建。找欄一律用 data-state，不靠位置。
 function kanbanRoot() {
+  const columns = visibleColumns();
+  const key = columns.map(column => column.state).join();
   const existing = board.querySelector('.kanban');
-  if (existing) return existing;
+  if (existing && existing.dataset.cols === key) return existing;
   const root = document.createElement('div');
   root.className = 'kanban';
-  for (const column of KANBAN_COLUMNS) {
+  root.dataset.cols = key;
+  root.style.setProperty('--ncols', columns.length);
+  for (const column of columns) {
     const section = document.createElement('section');
     section.className = `col ${column.state}`;
     section.dataset.state = column.state;
+    section.tabIndex = -1;   // 欄裡沒有卡片可聚焦時，焦點可以停在欄上
     root.appendChild(section);
   }
-  board.replaceChildren(root);
+  const strip = document.createElement('div');
+  strip.className = 'col dropstrip';
+  strip.dataset.state = 'done';
+  strip.textContent = '拖到這裡標為完成';
+  strip.hidden = true;
+  const wrap = document.createElement('div');
+  wrap.className = 'kboard';
+  wrap.append(root, strip);
+  board.replaceChildren(wrap);
   return root;
+}
+
+// 完成欄隱藏時，只有拖曳卡片的當下才出現右邊的投放區。
+function updateDropStrip() {
+  const strip = board.querySelector('.dropstrip');
+  if (strip) strip.hidden = !(dragId && !showDoneCol);
 }
 
 // 每 2 秒重畫會把有焦點的元素換掉，所以先記下焦點在哪，畫完再放回去。
@@ -645,7 +683,7 @@ function focusMark() {
   const card = active.closest ? active.closest('.kcard') : null;
   if (!card) return null;
   let part = null;
-  if (active !== card) part = active.classList.contains('kickopen') ? '.kickopen' : '.act';
+  if (active !== card) part = active.classList.contains('kickopen') ? '.kickopen' : '[data-action]';
   return { id: card.dataset.id, part, visible };
 }
 
@@ -661,12 +699,17 @@ function restoreFocus(root, mark) {
 }
 
 function renderKanban(data) {
+  if (AW.allHidden()) {
+    board.innerHTML = `<p class="empty-board">${AW.ALL_HIDDEN_TEXT}</p>`;
+    return;
+  }
   const root = kanbanRoot();
   const mark = focusMark();
   const cutoff = Date.now() - DONE_WINDOW_MS;
   const buckets = new Map(KANBAN_STATES.map(state => [state, []]));
   for (const task of data.tasks) {
     if (!buckets.has(task.state)) continue;
+    if (AW.isHidden(task.project)) continue;
     if (task.state === 'done' && new Date(task.updated_at).getTime() < cutoff) continue;
     buckets.get(task.state).push(task);
   }
@@ -675,12 +718,13 @@ function renderKanban(data) {
   const locked = panelDirty ? null : lockedColumn();
   panelDirty = false;
   let index = 0;
-  for (const [position, column] of KANBAN_COLUMNS.entries()) {
+  for (const column of visibleColumns()) {
     const tasks = buckets.get(column.state);
-    const section = root.children[position];
+    const section = root.querySelector(`.col[data-state="${column.state}"]`);
     if (column.state !== locked) section.innerHTML = columnHtml(column, tasks, index);
     index += tasks.length;
   }
+  updateDropStrip();
 
   if (pendingFocus && pendingFocus.until < Date.now()) pendingFocus = null;
   if (pendingFocus) {
@@ -704,6 +748,7 @@ async function moveTask(id, state) {
       `/state?id=${encodeURIComponent(id)}&state=${encodeURIComponent(state)}`,
       { method: 'POST', headers: { 'X-AW': '1' } });
     if (!response.ok) showNotice(state, await errorText(response), 'err');
+    else if (state === 'done' && !showDoneCol) showNotice(task.state, '已移到完成', 'ok');   // 完成欄沒顯示：在原本那一欄說一聲
   } catch (error) {
     showNotice(state, '搬不動：連不上 aw serve', 'err');
   }
@@ -769,14 +814,17 @@ async function submitAdd(form) {
   }
 }
 
+function openAddForm() {
+  openPanels({ add: true, kick: null });
+  const field = board.querySelector('.addform .f-project');
+  if (field) field.focus();
+}
+
+document.getElementById('newTodo').onclick = () => { if (view === 'kanban') openAddForm(); };
+
 board.addEventListener('click', event => {
   if (view !== 'kanban') return;
-  if (event.target.closest('.addslot')) {
-    openPanels({ add: true, kick: null });
-    const field = board.querySelector('.addform .f-project');
-    if (field) field.focus();
-    return;
-  }
+  if (event.target.closest('.addslot')) { openAddForm(); return; }
   if (event.target.closest('.addcancel')) { openPanels({ add: false }); return; }
   const open = event.target.closest('.kickopen');
   if (open) {
@@ -837,7 +885,16 @@ board.addEventListener('keydown', event => {
   const to = Math.min(KANBAN_STATES.length - 1, Math.max(0, from + (event.key === ']' ? 1 : -1)));
   if (from < 0 || to === from) return;
   event.preventDefault();
-  pendingFocus = { id: task.id, until: Date.now() + 4000 };
+  if (KANBAN_STATES[to] === 'done' && !showDoneCol) {
+    // 卡片會從畫面上消失：焦點先交給同欄的下一張（沒有就上一張），再沒有就停在欄上。
+    const cards = [...card.parentElement.querySelectorAll('.kcard')];
+    const at = cards.indexOf(card);
+    const neighbour = cards[at + 1] || cards[at - 1];
+    if (neighbour) pendingFocus = { id: neighbour.dataset.id, until: Date.now() + 4000 };
+    else card.parentElement.focus({ preventScroll: true });
+  } else {
+    pendingFocus = { id: task.id, until: Date.now() + 4000 };
+  }
   moveTask(task.id, KANBAN_STATES[to]);
 });
 
@@ -850,6 +907,7 @@ board.addEventListener('dragstart', event => {
   if (!card) return;
   dragId = card.dataset.id;
   card.classList.add('dragging');
+  if (!showDoneCol) setTimeout(updateDropStrip, 0);   // 不在 dragstart 裡改版面，部分瀏覽器會取消拖曳
   event.dataTransfer.effectAllowed = 'move';
   try { event.dataTransfer.setData('text/plain', dragId); } catch (error) { /* Safari */ }
 });
@@ -859,6 +917,7 @@ board.addEventListener('dragend', event => {
   if (card) card.classList.remove('dragging');
   dragId = null;
   clearDragOver();
+  updateDropStrip();
 });
 
 board.addEventListener('dragover', event => {
@@ -877,16 +936,17 @@ board.addEventListener('drop', event => {
   const id = dragId || event.dataTransfer.getData('text/plain');
   dragId = null;
   clearDragOver();
+  updateDropStrip();
   if (id) moveTask(id, column.dataset.state);
 });
 
-function heartbeat(ok, latest) {
+function heartbeat(ok) {
   const hb = document.getElementById('hb');
   const dot = document.getElementById('hbdot');
   hb.classList.toggle('err', !ok);
   document.getElementById('hbtext').textContent = ok
-    ? `sync ${new Date().toLocaleTimeString()} · latest change ${latest ? age(latest) : '—'}`
-    : 'disconnected — retrying…';
+    ? `已同步 ${new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false })}`
+    : '連不上 aw serve，每 2 秒重試';
   if (ok) { dot.classList.remove('beat'); void dot.offsetWidth; dot.classList.add('beat'); }
 }
 
@@ -896,10 +956,9 @@ async function tick() {
     if (!response.ok) throw new Error('HTTP ' + response.status);
     lastData = await response.json();
     render(lastData);
-    const latest = lastData.tasks.reduce((max, task) => task.updated_at > max ? task.updated_at : max, '');
-    heartbeat(true, latest);
+    heartbeat(true);
   } catch (error) {
-    heartbeat(false, null);
+    heartbeat(false);
   }
 }
 
