@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 
-use crate::{State, Store, Task};
+use crate::{State, Store, Task, group_by_project};
 
 const CLEAR: &str = "\x1b[2J\x1b[H";
 const RESET: &str = "\x1b[0m";
@@ -32,28 +32,21 @@ pub fn run(store: &Store, interval_seconds: u64, all: bool) -> Result<()> {
 pub fn render_watch(tasks: &[Task], all: bool, now: DateTime<Utc>) -> String {
     let visible = tasks
         .iter()
-        .filter(|task| all || task.state != State::Done)
+        .filter(|task| all || task.state.is_active())
         .collect::<Vec<_>>();
     if visible.is_empty() {
         let empty_message = if all { "No work." } else { "No active work." };
         return empty_message.to_owned();
     }
 
-    // Tasks arrive sorted by recency; groups keep the order of first appearance.
-    let mut groups: Vec<(&str, Vec<&Task>)> = Vec::new();
-    for task in visible {
-        match groups
-            .iter_mut()
-            .find(|(name, _)| name.eq_ignore_ascii_case(&task.project))
-        {
-            Some((_, list)) => list.push(task),
-            None => groups.push((&task.project, vec![task])),
-        }
-    }
+    let groups = group_by_project(visible);
 
     let mut output = String::new();
     for (project, list) in groups {
-        output.push_str(&format!("{BOLD}{project}{RESET} {DIM}({}){RESET}\n", list.len()));
+        output.push_str(&format!(
+            "{BOLD}{project}{RESET} {DIM}({}){RESET}\n",
+            list.len()
+        ));
         for task in list {
             let color = state_color(task.state);
             output.push_str(&format!(
@@ -86,6 +79,7 @@ pub fn render_watch(tasks: &[Task], all: bool, now: DateTime<Utc>) -> String {
 
 fn state_color(state: State) -> &'static str {
     match state {
+        State::Backlog => DIM,
         State::Working => "\x1b[32m",
         State::Waiting => "\x1b[33m",
         State::Review => "\x1b[35m",
@@ -118,6 +112,7 @@ mod tests {
             summary: "Found the rounding point".to_owned(),
             next: "Run invoice specs".to_owned(),
             ask: String::new(),
+            details: Vec::new(),
             updated_at: Utc::now(),
             directory: PathBuf::from("/tmp/clinicbase"),
             branch: Some("cb-142".to_owned()),
@@ -125,6 +120,7 @@ mod tests {
             agent: None,
             session_id: None,
             sessions: Vec::new(),
+            kickoff: None,
         }
     }
 
@@ -143,14 +139,20 @@ mod tests {
     }
 
     #[test]
-    fn hides_done_tasks_unless_all_is_requested() {
+    fn hides_done_and_queued_tasks_unless_all_is_requested() {
         let tasks = [
             task("CB-1", "ClinicBase", State::Working),
             task("CB-2", "ClinicBase", State::Done),
+            task("CB-3", "ClinicBase", State::Backlog),
         ];
 
-        assert!(!render_watch(&tasks, false, Utc::now()).contains("CB-2"));
-        assert!(render_watch(&tasks, true, Utc::now()).contains("CB-2"));
+        let active = render_watch(&tasks, false, Utc::now());
+        assert!(!active.contains("CB-2"));
+        assert!(!active.contains("CB-3"));
+
+        let everything = render_watch(&tasks, true, Utc::now());
+        assert!(everything.contains("CB-2"));
+        assert!(everything.contains("CB-3"));
     }
 
     #[test]

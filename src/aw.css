@@ -1,0 +1,134 @@
+/* aw 側欄工具：清單、看板、日誌、時間四個頁面共用的 token、側欄外殼與元件。
+   頁面自己的 <style> 只放那一頁獨有的版面，這裡的東西每個只定義一次。 */
+:root {
+  color-scheme: light;
+  --bg:#FFFFFF; --side:#F4F4F2; --lane:#F7F7F5; --ink:#1F2328; --muted:#61666F; --soft:#3F444C;
+  --line:#E4E4E0; --dash:#D6D6D1;
+  --accent:#0E7C7B; --on-accent:#FFFFFF; --accent-soft:#EEF6F5;
+  --ask-bg:#FFF4DB; --ask-ink:#7A4F00;
+  --backlog:#7C8AA5; --working:#1F8A4C; --waiting:#C77700; --review:#6F45C9; --done:#9A9DA8;
+  --error:#C0352B;
+  --text:"IBM Plex Sans","PingFang TC","Noto Sans TC",sans-serif;
+  --code:"IBM Plex Mono",ui-monospace,SFMono-Regular,monospace;
+  /* 專案色相由 AW.hueVars 逐元素覆寫；沒設就退成灰 */
+  --phue:var(--muted); --ptint:var(--side);
+}
+
+* { box-sizing:border-box; margin:0; font-style:normal; }
+html { scrollbar-gutter:stable; }   /* 換分頁時有沒有捲軸都不讓版面左右跳 */
+body { display:flex; flex-wrap:wrap; min-height:100vh; background:var(--bg); color:var(--ink);
+       font:400 15px/1.8 var(--text); letter-spacing:.02em;
+       font-variant-numeric:tabular-nums; }
+[hidden] { display:none !important; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+/* ---- 側欄：四頁完全一樣，JS（AW.initShell）把內容填進 #sidebar ---- */
+/* 外層 .sidebar 跟著主區一樣高（灰底一路到頁尾），內層 .side-in 才是黏在視窗上的那一塊。 */
+.sidebar { font-size:14px; line-height:1.6; flex:0 0 240px; background:var(--side); border-right:1px solid var(--line); }
+.side-in { position:sticky; top:0; height:100vh; overflow:auto;
+           display:flex; flex-direction:column; gap:24px; padding:20px 14px; }
+.logo { display:flex; align-items:center; gap:10px; padding:0 8px; font-weight:700; white-space:nowrap; }
+.logo-sq { width:26px; height:26px; border-radius:7px; background:var(--accent); color:var(--on-accent);
+           font:500 12px/1 var(--code); letter-spacing:0; display:flex; align-items:center; justify-content:center; }
+.nav { display:flex; flex-direction:column; gap:2px; }
+.nav a { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:6px;
+         color:var(--ink); text-decoration:none; white-space:nowrap; }
+.nav a:hover { background:color-mix(in srgb, var(--ink) 6%, transparent); }
+.nav a[aria-current="page"] { background:var(--bg); box-shadow:0 0 0 1px var(--line); font-weight:700; }
+.nav .n { margin-left:auto; font-size:12px; font-weight:400; color:var(--muted); }
+.nav .n:empty { display:none; }
+
+.projects summary { display:none; }
+.projects .phd { padding:0 10px; margin-bottom:6px; font-size:12px; font-weight:500; color:var(--muted); }
+#projlist { display:flex; flex-direction:column; gap:2px; }
+.prow { display:flex; align-items:center; gap:10px; padding:6px 10px; border-radius:6px; cursor:pointer;
+        min-width:0; }
+.prow:hover { background:color-mix(in srgb, var(--ink) 6%, transparent); }
+.prow input { accent-color:var(--accent); margin:0; flex:none; }
+.prow .pdot { width:8px; height:8px; border-radius:50%; background:var(--phue); flex:none; }
+.prow .pname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prow .pcnt { margin-left:auto; font-size:12px; color:var(--muted); }
+
+.hb { margin-top:auto; padding:0 10px; display:flex; align-items:center; gap:8px;
+      font-size:12px; color:var(--muted); }
+.hb .dot { width:7px; height:7px; border-radius:50%; background:var(--working); flex:none; }
+.hb .dot.beat { animation:beat 1s ease-out; }
+.hb.err { color:var(--error); }
+.hb.err .dot { background:var(--error); animation:none; }
+@keyframes beat { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--working) 60%, transparent); }
+                  100% { box-shadow:0 0 0 8px transparent; } }
+
+/* ---- 主區與頁面工具列 ---- */
+.main { flex:1 1 0; min-width:0; display:flex; flex-direction:column; }
+.ptool { display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px; padding:18px 28px;
+         border-bottom:1px solid var(--line); }
+.ptool h1 { font-size:18px; font-weight:700; line-height:1.45; }
+.ptool .help { color:var(--muted); }
+.ptool .tr { margin-left:auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; min-width:0; }
+.content { padding:20px 28px 56px; min-width:0; }
+.chip-ask { background:var(--ask-bg); color:var(--ask-ink); border-radius:999px; padding:4px 12px;
+            font-size:13px; font-weight:500; white-space:nowrap; }
+.check { display:flex; align-items:center; gap:7px; cursor:pointer; user-select:none; color:var(--muted); }
+.check input { accent-color:var(--accent); }
+
+/* ---- 共用元件 ---- */
+.btn { font:400 13.5px/1.5 var(--text); color:var(--ink); background:var(--bg);
+       border:1px solid var(--line); border-radius:6px; padding:4px 12px; cursor:pointer;
+       white-space:nowrap; }
+.btn:hover:not([disabled]) { border-color:var(--accent); color:var(--accent); }
+.btn.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:500; }
+.btn.primary:hover:not([disabled]) { color:var(--on-accent); filter:brightness(1.08); }
+.btn.armed, .btn.armed:hover { border-color:var(--error); color:var(--error); font-weight:700; }
+.btn.slot { display:block; width:100%; padding:10px; text-align:center; border-style:dashed;
+            border-color:var(--dash); color:var(--muted); background:transparent; }
+.btn.icon { width:32px; height:32px; padding:0; font-size:16px; line-height:1; }
+.btn.quiet, .btn.quiet:hover { border-color:transparent; background:none; padding-inline:0;
+                               font-size:12px; color:var(--accent); }
+.btn.quiet:hover { text-decoration:underline; }
+.btn[disabled] { opacity:.5; cursor:default; }
+
+/* 日／週／月：底色是 --side 的膠囊，開著的那顆用 --bg 加一圈細線 */
+.seg { display:inline-flex; background:var(--side); border-radius:8px; padding:3px; }
+.seg button { font:400 14px/1.5 var(--text); color:var(--muted); background:none; border:none;
+              border-radius:6px; padding:3px 12px; cursor:pointer; }
+.seg button.on { background:var(--bg); color:var(--ink); font-weight:500; box-shadow:0 0 0 1px var(--line); }
+
+.proj { display:inline-flex; align-items:center; gap:8px; font-weight:700; min-width:0; }
+.proj::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--phue); flex:none; }
+.proj.lg { font-size:16px; line-height:1.4; }
+
+.state { display:inline-flex; align-items:center; gap:6px; color:var(--s, var(--muted));
+         white-space:nowrap; }
+.state::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--s, var(--muted));
+                 flex:none; }
+.state.backlog { --s:var(--backlog); } .state.working { --s:var(--working); }
+.state.waiting { --s:var(--waiting); } .state.review { --s:var(--review); }
+.state.done { --s:var(--done); color:var(--muted); }
+
+.code { letter-spacing:0; font:400 12.5px/1.6 var(--code); color:var(--muted); overflow-wrap:anywhere; }
+.code.copy { color:var(--ink); user-select:all; cursor:copy; }
+.muted { color:var(--muted); }
+
+.panel { background:var(--bg); border:1px solid var(--line); border-radius:10px; }
+
+/* ---- 窄螢幕：側欄變成頁首區塊，專案篩選收進 <details> ---- */
+@media (max-width: 819px) {
+  .sidebar { flex:0 0 100%; border-right:none; border-bottom:1px solid var(--line); }
+  .side-in { position:static; height:auto; overflow:visible; flex-direction:row;
+             flex-wrap:wrap; align-items:center; gap:10px 12px; padding:12px 16px; }
+  .logo { order:1; padding:0; }
+  .hb { order:2; margin:0 0 0 auto; padding:0; }
+  .hb:not(.err) #hbtext { display:none; }   /* 窄螢幕只留心跳小圓點；出錯時文字照常顯示 */
+  .nav { order:3; flex:1 1 100%; flex-direction:row; gap:4px; overflow-x:auto; }
+  .nav a { flex:1 1 0; justify-content:center; gap:6px; padding:7px 6px; }
+  .nav .n { margin-left:0; }
+  .projects { order:4; flex:1 1 100%; }
+  .projects summary { display:block; cursor:pointer; padding:4px 10px; color:var(--muted); font-size:13px; }
+  .projects .phd { display:none; }
+  .main { flex-basis:100%; }
+  .ptool { padding:14px 16px; }
+  .content { padding:16px 16px 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation:none !important; transition:none !important; }
+}
